@@ -1727,9 +1727,15 @@ function bindSettingsEvents() {
     } catch {
       $("storage-used").textContent = "unavailable";
     }
+    settingsSnapshot = JSON.stringify([$("s-autolock").value, $("s-quality").value]);
     openModal("settings-modal");
   });
-  const closeSettings = () => closeModal("settings-modal");
+  let settingsSnapshot = "";
+  const closeSettings = (force = false) => {
+    const current = JSON.stringify([$("s-autolock").value, $("s-quality").value]);
+    if (!force && current !== settingsSnapshot && !confirm("You have unsaved settings changes. Go back and discard them?")) return;
+    closeModal("settings-modal");
+  };
   $("settings-back").addEventListener("click", closeSettings);
   $("settings-close").addEventListener("click", closeSettings);
   $("settings-cancel").addEventListener("click", closeSettings);
@@ -1739,7 +1745,7 @@ function bindSettingsEvents() {
     localStorage.setItem("ag-autolock", String(lock));
     localStorage.setItem("ag-quality", String(quality));
     $("export-quality").value = quality;
-    closeSettings();
+    closeSettings(true);
     toast("Settings saved ✅", "success");
   });
 }
