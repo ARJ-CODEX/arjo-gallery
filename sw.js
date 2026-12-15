@@ -1,14 +1,20 @@
-/* ARJO Gallery service worker — offline-first for the PWA.
-   Static shell is cache-first; everything else falls back to the network,
-   then to the cached home page. Bump CACHE to ship an update. */
+/* ARJO Gallery service worker.
+   Network-first keeps installed PWAs current; the cache is an offline fallback.
+   Only successful same-origin GET responses are cached. */
 
-const CACHE = "arjogallery-v1";
+const CACHE = "arjogallery-v2";
 const ASSETS = [
   "./",
   "index.html",
   "style.css",
   "app.js",
   "icon.png",
+  "icon-192.png",
+  "icon-512.png",
+  "icon-maskable-512.png",
+  "apple-touch-icon.png",
+  "favicon.ico",
+  "icon.svg",
   "manifest.json",
 ];
 
@@ -26,24 +32,32 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))
+        Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))
       )
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
+  const { request } = event;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then((hit) => {
-      if (hit) return hit;
-      return fetch(event.request)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((cache) => cache.put(event.request, copy));
-          return res;
-        })
-        .catch(() => caches.match("./"));
-    })
+    fetch(request)
+      .then(async (response) => {
+        if (response.ok) {
+          const cache = await caches.open(CACHE);
+          await cache.put(request, response.clone());
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cached = await caches.match(request, { ignoreSearch: true });
+        if (cached) return cached;
+        if (request.mode === "navigate") return caches.match("./");
+        throw new Error("Offline and no cached response is available.");
+      })
   );
 });

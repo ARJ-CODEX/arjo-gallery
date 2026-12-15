@@ -3,16 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="ARJO Gallery — an offline photo studio with pro filter presets, a PIN-locked private vault, and metadata-clean exports. What competitors paywall, here it's free." />
-  <meta name="theme-color" content="#0A0A0C" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <meta name="description" content="ARJO Gallery — an offline photo studio with 15 creative presets plus Original, an encrypted PIN vault, and metadata-clean re-encoded exports." />
+  <meta name="theme-color" content="#D90429" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="ARJO Gallery" />
   <title>ARJO Gallery — Offline Photo Studio & Private Vault</title>
-  <link rel="icon" type="image/png" href="icon.png" />
+  <link rel="icon" href="favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
   <link rel="manifest" href="manifest.json" />
-  <link rel="apple-touch-icon" href="icon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -27,35 +30,35 @@
       </a>
       <div class="header-actions">
         <button id="settings-btn" class="icon-btn" title="Settings & vault data" aria-label="Open settings">⚙️</button>
-        <a class="icon-btn" href="https://github.com/ARJ-CODEX/arjo-gallery" target="_blank" rel="noopener" title="View on GitHub" aria-label="View source code on GitHub">
-          <svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
-          </svg>
-        </a>
       </div>
     </header>
 
     <!-- ======= View tabs ======= -->
-    <nav class="tabs" role="tablist" aria-label="Sections">
-      <button class="tab-btn active" data-view="studio" role="tab" aria-selected="true">🎛 Studio</button>
-      <button class="tab-btn" data-view="vault" role="tab" aria-selected="false">🔐 Vault</button>
-      <button class="tab-btn" data-view="exif" role="tab" aria-selected="false">🔍 Privacy</button>
+    <nav class="tabs" role="tablist" aria-label="Main menu">
+      <button class="tab-btn active" id="tab-studio" data-view="studio" role="tab" aria-selected="true" aria-controls="view-studio">🎛 Studio</button>
+      <button class="tab-btn" id="tab-vault" data-view="vault" role="tab" aria-selected="false" aria-controls="view-vault" tabindex="-1">🔐 Vault</button>
+      <button class="tab-btn" id="tab-exif" data-view="exif" role="tab" aria-selected="false" aria-controls="view-exif" tabindex="-1">🔍 Privacy</button>
     </nav>
 
     <!-- ======= Studio ======= -->
-    <section class="view active" id="view-studio" aria-label="Photo studio">
+    <section class="view active" id="view-studio" role="tabpanel" aria-labelledby="tab-studio" tabindex="0">
       <div class="studio-empty panel" id="studio-empty">
-        <h3 class="panel-title">⚡ Forge your photos — 100% offline</h3>
+        <h3 class="panel-title">Offline photo studio</h3>
         <ol class="steps">
           <li><b>📂 Open a photo</b> — from your device gallery or files.</li>
-          <li><b>🎨 Pick a preset</b> — 16 pro-grade looks, all free, no watermark.</li>
-          <li><b>⬇ Export</b> — clean file, metadata stripped, your style kept.</li>
+          <li><b>🎨 Pick a preset</b> — Original plus 15 preset looks.</li>
+          <li><b>⬇ Export</b> — export a re-encoded file without copying ordinary embedded metadata.</li>
         </ol>
         <button class="btn btn-primary" id="open-photo-btn">📂 Open a photo</button>
         <input type="file" id="studio-file" accept="image/*" hidden />
       </div>
 
       <div class="studio-workbench" id="studio-workbench" hidden>
+        <div class="subview-bar">
+          <button class="btn btn-ghost btn-small back-btn" id="studio-back-btn" type="button">← Back</button>
+          <span class="subview-title">Photo editor</span>
+          <button class="btn btn-ghost btn-small" id="studio-close-btn" type="button">✕ Close photo</button>
+        </div>
         <div class="panel canvas-panel">
           <div class="canvas-stage" id="canvas-stage">
             <canvas id="edit-canvas" aria-label="Photo being edited"></canvas>
@@ -69,7 +72,7 @@
         </div>
 
         <div class="panel">
-          <h3 class="panel-title">🎨 Presets — every pack is free here</h3>
+          <h3 class="panel-title">🎨 Presets</h3>
           <div class="preset-grid" id="preset-grid"></div>
         </div>
 
@@ -128,12 +131,16 @@
     </section>
 
     <!-- ======= Vault ======= -->
-    <section class="view" id="view-vault" aria-label="Private vault">
+    <section class="view" id="view-vault" role="tabpanel" aria-labelledby="tab-vault" tabindex="0" hidden>
       <!-- Locked state -->
       <div class="panel vault-gate" id="vault-gate">
+        <div class="subview-bar">
+          <button class="btn btn-ghost btn-small back-btn" data-back-view="studio" type="button">← Back</button>
+          <span class="subview-title">Encrypted vault</span>
+        </div>
         <h3 class="panel-title">🔐 Private Vault</h3>
         <div id="vault-setup" hidden>
-          <p class="hint-line">Choose a PIN (4–8 digits). It never leaves this device — stored as a salted hash.</p>
+          <p class="hint-line">Choose a PIN (4–8 digits). It never leaves this device. The PIN derives the AES-GCM key that encrypts vault photos and thumbnails; if you forget it, encrypted photos cannot be recovered.</p>
           <div class="form-row">
             <label>PIN
               <input type="password" id="pin-new" inputmode="numeric" maxlength="8" placeholder="••••" autocomplete="off" />
@@ -145,7 +152,7 @@
           <button class="btn btn-primary" id="pin-create-btn">🔒 Create vault</button>
         </div>
         <div id="vault-unlock">
-          <p class="hint-line" id="unlock-hint">Enter your PIN to open the vault.</p>
+          <p class="hint-line" id="unlock-hint">Enter your PIN to decrypt and open the vault. Repeated wrong attempts are throttled.</p>
           <div class="form-row">
             <label>PIN
               <input type="password" id="pin-enter" inputmode="numeric" maxlength="8" placeholder="••••" autocomplete="off" />
@@ -162,26 +169,31 @@
           <div class="vault-bar">
             <span class="vault-count" id="vault-count">0 photos</span>
             <span class="vault-bar-actions">
+              <button class="btn btn-ghost btn-small back-btn" data-back-view="studio" type="button">← Back</button>
               <button class="btn btn-primary btn-small" id="vault-add-btn">➕ Add photos</button>
               <button class="btn btn-ghost btn-small" id="vault-lock-btn">🔒 Lock</button>
             </span>
             <input type="file" id="vault-file" accept="image/*" multiple hidden />
           </div>
           <ul class="vault-grid" id="vault-grid"></ul>
-          <p class="list-empty" id="vault-empty">Vault is empty. Add photos — they live only on this device. 🖼</p>
+          <p class="list-empty" id="vault-empty">Vault is empty. Add photos — encrypted copies live only on this device. 🖼</p>
         </div>
       </div>
     </section>
 
     <!-- ======= Privacy / EXIF ======= -->
-    <section class="view" id="view-exif" aria-label="Privacy inspector">
+    <section class="view" id="view-exif" role="tabpanel" aria-labelledby="tab-exif" tabindex="0" hidden>
+      <div class="subview-bar panel">
+        <button class="btn btn-ghost btn-small back-btn" data-back-view="studio" type="button">← Back</button>
+        <span class="subview-title">Privacy tools</span>
+      </div>
       <div class="panel">
         <h3 class="panel-title">🔍 Metadata inspector</h3>
-        <p class="hint-line">Open a photo to see what it secretly carries — GPS location, device model, timestamps…</p>
+        <p class="hint-line">Open a JPEG to inspect readable EXIF such as GPS location, device model, and timestamps. This inspector does not read every metadata format (for example PNG/WebP metadata, XMP, IPTC, comments, TIFF, or HEIC), so “none found” is not proof that a file has no metadata.</p>
         <button class="btn btn-ghost btn-small" id="exif-open-btn">📂 Open a photo to inspect</button>
         <input type="file" id="exif-file" accept="image/*" hidden />
         <ul class="insight-list" id="exif-list" hidden></ul>
-        <p class="list-empty" id="exif-clean" hidden>✅ No GPS or device metadata found — this photo is already clean.</p>
+        <p class="list-empty" id="exif-clean" hidden>✅ No readable JPEG EXIF tags were found. Exporting still re-encodes the image for a metadata-clean copy.</p>
         <div class="vault-bar" id="exif-export-row" hidden>
           <span class="vault-count">Want to share it?</span>
           <button class="btn btn-primary btn-small" id="exif-clean-export-btn">⬇ Export stripped copy</button>
@@ -190,9 +202,9 @@
       <div class="panel">
         <h3 class="panel-title">🛡 How ARJO Gallery protects you</h3>
         <ul class="steps">
-          <li><b>Every export is re-encoded</b> — GPS, device model and timestamps are stripped automatically.</li>
-          <li><b>Vault photos never leave the device</b> — stored in the app's private sandbox.</li>
-          <li><b>The PIN is a salted hash</b> — even we couldn't read it (and there's no server anyway).</li>
+          <li><b>Every export is re-encoded</b> — ordinary embedded GPS, device, and timestamp metadata is not copied into the new file.</li>
+          <li><b>Vault photos are encrypted at rest</b> — photos and thumbnails use AES-GCM with a key derived from your PIN.</li>
+          <li><b>The PIN is never stored</b> — a salted verifier checks it, and the encryption key exists only in memory while unlocked.</li>
           <li><b>Zero network activity</b> — no analytics, no cloud, no account.</li>
         </ul>
       </div>
@@ -200,8 +212,8 @@
 
     <footer class="footer">
       <p>
-        Part of the ARJO family — forged with 📷 by
-        <a href="https://github.com/ARJ-CODEX" target="_blank" rel="noopener">ARJ-CODEX</a>
+        ARJO Gallery by
+        <a href="https://github.com/ARJ-CODEX" target="_blank" rel="noopener">A.R.J</a>
         · Your photos stay on your device ·
         <a href="https://github.com/ARJ-CODEX/arjo-gallery" target="_blank" rel="noopener">Source code</a>
       </p>
@@ -211,9 +223,10 @@
 
   <!-- ======= Settings ======= -->
   <div class="modal-overlay" id="settings-modal" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-label="Settings">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="modal-header">
-        <h2>⚙️ Settings</h2>
+        <button class="btn btn-ghost btn-small back-btn" id="settings-back" type="button">← Back</button>
+        <h2 id="settings-title">⚙️ Settings</h2>
         <button class="icon-btn" id="settings-close" aria-label="Close settings">✕</button>
       </div>
       <div class="settings-grid">
@@ -233,8 +246,12 @@
   </div>
 
   <!-- ======= Fullscreen vault viewer ======= -->
-  <div class="modal-overlay viewer-overlay" id="viewer-modal" hidden>
-    <button class="icon-btn viewer-close" id="viewer-close" aria-label="Close viewer">✕</button>
+  <div class="modal-overlay viewer-overlay" id="viewer-modal" hidden role="dialog" aria-modal="true" aria-label="Vault photo viewer">
+    <div class="viewer-topbar">
+      <button class="btn btn-ghost btn-small back-btn" id="viewer-back" type="button">← Back to Vault</button>
+      <span class="subview-title" id="viewer-name">Vault photo</span>
+      <button class="icon-btn viewer-close" id="viewer-close" aria-label="Close viewer">✕</button>
+    </div>
     <img id="viewer-img" alt="Vault photo" />
     <div class="viewer-actions">
       <button class="btn btn-ghost btn-small" id="viewer-export-btn">⬇ Export copy</button>
@@ -245,17 +262,5 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="app.js"></script>
-  <script>
-    // PWA: register the offline service worker (web only — skipped in Electron/file://)
-    if (
-      "serviceWorker" in navigator &&
-      (location.protocol === "https:" ||
-        ["localhost", "127.0.0.1"].includes(location.hostname))
-    ) {
-      window.addEventListener("load", () => {
-        navigator.serviceWorker.register("sw.js").catch(() => {});
-      });
-    }
-  </script>
 </body>
 </html>

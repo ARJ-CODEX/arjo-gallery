@@ -1,119 +1,125 @@
 <p align="center">
-  <img src="icon.png" width="140" alt="ARJO Gallery icon — gold lens aperture with a glossy red LF monogram" />
+  <img src="icon.png" width="140" alt="ARJO Gallery icon — glossy red and shiny gold aperture on glossy black" />
 </p>
 
 # 📷 ARJO Gallery
 
 <p align="center">
-  <img src="https://img.shields.io/badge/license-Brand%20Protected-red.svg" alt="License: ARJO Gallery Brand License — no rebranding" />
-  <img src="https://img.shields.io/badge/dependencies-0-brightgreen.svg" alt="Zero dependencies" />
-  <img src="https://img.shields.io/badge/data-local--first-teal.svg" alt="Local-first" />
-  <img src="https://img.shields.io/badge/watermark-none-brightgreen.svg" alt="No watermark" />
-  <img src="https://img.shields.io/badge/prs-welcome-orange.svg" alt="PRs welcome" />
+  <img src="https://img.shields.io/badge/license-A.R.J%20Proprietary-D90429.svg" alt="License: A.R.J Proprietary" />
+  <img src="https://img.shields.io/badge/dependencies-0-D4AF37.svg" alt="Zero runtime dependencies" />
+  <img src="https://img.shields.io/badge/data-local--first-0B0B0F.svg" alt="Local-first" />
+  <img src="https://img.shields.io/badge/watermark-none-D90429.svg" alt="No watermark" />
 </p>
 
-**ARJO Gallery** is an offline photo studio with pro-grade filter presets, a **PIN-locked private vault**, and **metadata-clean exports**. Everything other apps paywall — presets, watermark-free exports, hidden albums, EXIF stripping — is free here. No account, no cloud, no subscription.
+**ARJO Gallery** is an offline photo studio with Original plus **15 creative presets**, an **AES-GCM encrypted PIN vault**, and **metadata-clean re-encoded exports**. No account, cloud service, subscription, analytics, or watermark.
 
-**🔗 Web app: [arj-codex.github.io/arjo-gallery](https://arj-codex.github.io/arjo-gallery)**
+**Web app: [arj-codex.github.io/arjo-gallery](https://arj-codex.github.io/arjo-gallery)**
 
-## Why ARJO Gallery?
+## Highlights
 
-Your photos are **leaking**: EXIF GPS tags betray where you live, editors stamp watermarks on *your* pictures, filter packs sit behind subscriptions, and private albums need a paid "pro" tier. ARJO Gallery fixes all of it, offline:
+- 🎨 **Original + 15 presets** — Cinema, Noir, Moody, Retro 70s, Neon Night, and more
+- 🎚 **Fine tune** — brightness, contrast, saturation, warmth, fade, vignette, and film grain
+- 🧲 **Frame tools** — rotation, flips, and center crops (1:1, 4:5, 16:9)
+- ⬇ **Metadata-clean exports** — Studio, Privacy, and Vault exports decode the pixels and encode a new JPEG or PNG; the original file is never downloaded as a “clean” copy
+- 🔍 **JPEG EXIF inspector** — shows readable GPS, device, timestamp, and camera-setting tags when present
+- 🔐 **Encrypted vault** — photos, thumbnails, and names are encrypted at rest with AES-GCM; the key is derived from the PIN with PBKDF2 and kept only in memory while unlocked
+- 🧭 **Clear navigation** — main menu tabs, Back/Close controls, Escape handling, browser-history support, and native Android back handling when the Capacitor App plugin is available
+- **Smooth interaction** — glossy red-led ARJO identity, transform/opacity transitions, requestAnimationFrame-throttled preview rendering, and `prefers-reduced-motion` support
+- 📱 **PWA** — installable, with a network-first service worker, offline cache fallback, and a red-dominant icon set (192/512, maskable, Apple touch, ICO, and SVG) framed for phone launcher masks
+- 🌑 **Dark glossy theme** — glossy red is dominant, supported by glossy black and shiny gold
 
-- 🎨 **16 pro presets** — Cinema, Noir, Moody, Retro 70s, Neon Night… every pack free, forever
-- 🎚 **Fine tune** — brightness, contrast, saturation, warmth, fade, vignette, film grain
-- 🧲 **Frame tools** — 90° rotations, flips, aspect crops (1:1, 4:5, 16:9)
-- ⬇ **Watermark-free exports** — JPEG/PNG with a quality slider. It's *your* photo.
-- 🛡 **Metadata inspector** — see the GPS coordinates and device model a photo secretly carries
-- 🧹 **Always-clean exports** — every export is re-encoded, stripping GPS & device metadata automatically
-- 🔐 **Private vault** — PIN-gated album (salted-hash PIN, PBKDF2) inside the app's sandbox
+## Privacy and security model
 
-## ✨ Features
+- Photos are processed locally. The app itself makes no analytics or cloud calls.
+- Vault records use a fresh random 12-byte AES-GCM IV for every encrypted photo, thumbnail, and name. Record IDs are authenticated as additional data.
+- The PIN is not stored. A salted PBKDF2 verifier checks the PIN, while a separate salt derives the vault encryption key. Repeated wrong PIN attempts are throttled.
+- Older plaintext vault records are migrated after a successful unlock. The encryption salt is persisted before migration, and a record that fails migration is left untouched so a later unlock can retry.
+- Locking clears the in-memory key, vault grid, viewer image, and object URLs. The vault also locks when the app goes to the background.
+- A short numeric PIN has limited entropy. Encryption protects stored vault data, but it cannot protect photos while the vault is unlocked or against malicious code already running in the app origin. Use a longer PIN where possible.
+- If the PIN is forgotten, encrypted vault photos cannot be recovered.
 
-- 🎛 **Studio** — open any photo, preview presets as live thumbnails of *your* image
-- 👁 **Hold-to-compare** — press the button to flash the untouched original
-- 🔐 **Vault** — multi-photo import, full-screen viewer, export copies back out
-- ⏱ **Auto-lock** — the vault re-locks itself after inactivity (configurable)
-- 📱 **PWA** — install to home screen, works fully offline
-- 🌗 Dark (default) & light themes · ⌨️ `1`–`3` to switch views
-- 🧩 **Zero dependencies** — pure HTML/CSS/JS, no frameworks, no trackers, no network calls
+## Metadata inspection limits
 
-## 🚀 Getting Started
+The inspector reads selected **JPEG EXIF** tags. It does not parse every metadata container, including PNG/WebP metadata, XMP, IPTC, JPEG comments, TIFF, or HEIC metadata. “No readable JPEG EXIF found” therefore does not prove that a file contains no metadata.
 
-No build step, no dependencies:
+Exports are re-encoded from decoded pixels, so ordinary embedded metadata is not copied. Very large exports are capped at **4096 px** on the longest side to reduce mobile memory failures; the interface shows the capped export size before download. Animated images export as a still image.
+
+## Getting started
+
+No build step or runtime dependency is required:
 
 ```bash
 git clone https://github.com/ARJ-CODEX/arjo-gallery.git
 cd arjo-gallery
-# open index.html in your browser, or serve it:
 npx serve .
 ```
 
-## 🤖 Android
+Open the local URL printed by the server. Web Crypto and service workers require HTTPS or localhost.
 
-**Direct APK — no Play Store, no account:**
+## Tests
 
-1. Grab **`ARJO Gallery-android.apk`** from [**Releases**](https://github.com/ARJ-CODEX/arjo-gallery/releases).
-2. Open it on your phone → allow "install unknown apps" for your browser when asked.
-3. The gold AG aperture lands on your home screen. 100% offline, zero permissions.
+The heavy regression suite uses Node's built-in test runner and adds no runtime dependency:
 
-**Or install as a PWA** (no APK): open [the web app](https://arj-codex.github.io/arjo-gallery) in Chrome → **Add to Home screen**.
+```bash
+node --check app.js
+node --check sw.js
+node --test tests/*.test.mjs
+```
 
-The APK is built entirely in the cloud (GitHub Actions + Capacitor) — push a `v*` tag and the APK attaches to the release automatically.
+Tests cover vault cryptography, plaintext migration safety, metadata-export boundaries, XSS-safe rendering patterns, navigation/accessibility structure, service-worker update behavior, brand/license compliance, and performance-oriented rendering safeguards.
 
-## ⌨️ Keyboard Shortcuts
+## Android
+
+The GitHub Actions workflow builds a Capacitor APK and attaches `ArjoGallery-android.apk` to version-tag releases.
+
+Important limitations:
+
+- The current workflow produces a **debug-signed APK** because no release signing secret is configured in this repository. A future release-signed build may not install over the debug-signed build; export important vault photos before changing signing keys.
+- The generated Capacitor Android project may include the default Internet permission even though ARJO Gallery does not use the network for photos. Do not treat the current APK as a zero-permission build until the generated manifest is explicitly hardened and verified.
+- Native Android save/share plugins are not bundled. Exports use the WebView download path, which can vary by Android version and WebView implementation. The PWA remains the most predictable install path until native Filesystem/Share support is added and device-tested.
+
+## Keyboard shortcuts
 
 | Key | Action |
 | --- | --- |
 | `1` | Studio |
 | `2` | Vault |
-| `3` | Privacy inspector |
+| `3` | Privacy |
+| `←` / `→` | Move between menu tabs when a tab is focused |
+| `Esc` | Close the current modal/viewer or go back |
 
-## 🛡 Honest Privacy Notes
+## Project structure
 
-- The vault lives in the app's **private sandbox storage** (IndexedDB). On Android, app storage is sandboxed per-app; the PIN gates access inside the app. It protects against casual access and shoulder-surfing — it is not encryption-at-rest (planned upgrade).
-- Exports are re-encoded, so **metadata is stripped** — but file size/dimensions may differ slightly from the original.
-- JPEGs carry EXIF; PNG/WebP inputs never have GPS to begin with.
-
-## 🛠 Tech Stack
-
-- **HTML5** + **CSS3** + **vanilla JavaScript (ES6+)**
-- Canvas 2D rendering pipeline (`ctx.filter` + composite overlays) — no WebGL, no libraries
-- WebCrypto (PBKDF2-SHA-256) for the vault PIN
-- IndexedDB for the vault storage
-
-## 📂 Project Structure
-
-```
+```text
 arjo-gallery/
-├── index.html      # Markup
-├── style.css       # ARJ Forge identity (black · red · gold)
-├── app.js          # Filter engine, presets, vault, EXIF parser
-├── manifest.json   # PWA manifest (Add to Home Screen)
-├── sw.js           # Service worker (offline)
-├── icon.png        # Brand icon (web favicon + Android launcher)
-└── mobile/         # Capacitor config → cloud-built Android APK
+├── index.html              # Accessible app shell and navigation
+├── style.css               # Glossy red ARJO identity and motion system
+├── app.js                  # Studio, encrypted vault, EXIF inspector
+├── manifest.json           # PWA manifest
+├── sw.js                   # Network-first offline service worker
+├── icon.png                # Brand icon
+├── tests/                  # Node regression tests
+├── docs/LESSONS_LEARNED.md # Reusable audit and engineering lessons
+├── CHANGELOG.md            # Release history
+└── mobile/                 # Capacitor configuration
 ```
 
-## 🗺 Roadmap
+## Roadmap
 
-- 🔐 True encryption-at-rest for vault photos (AES-GCM)
-- 🖼 Full device-gallery browser (MediaStore integration)
-- ✂️ Free-form crop handles + straighten slider
-- 📤 Share sheet integration on Android
+- Release-signed Android builds with verified manifest permissions
+- Native Android Filesystem and Share integration with device tests
+- Broader metadata-container inspection
+- Free-form crop positioning and straightening
+- Vault backup/export-all with encrypted archive support
 
-## ™ Trademark & Branding
+## Trademark and branding
 
-**ARJO Gallery™** and its logo are the exclusive brand of **ARJ-CODEX**.
+**ARJO Gallery™** and its logo are the exclusive brand of **A.R.J**. The ARJO name and logo may be used only to refer to this original project. They may not be used to rebrand, redistribute, or present another product as an official ARJO release.
 
-You may use the ARJO Gallery name only to refer to this original project. You may **not**:
+## License
 
-- Rebrand or redistribute this project under any other name
-- Use the ARJO Gallery name or logo for your own products, domains, or marketing
-- Present a modified version as an official ARJO Gallery release
+Copyright (c) A.R.J. All rights reserved.
 
-Personal and internal use is free, and contributions to this repository are welcome — see the [License](LICENSE) for full terms.
+Released under the **[A.R.J Proprietary License](LICENSE)**. No use, copying, modification, publication, distribution, sublicensing, or sale is permitted without prior written permission from A.R.J.
 
-## 📄 License
-
-Released under the **[ARJO Gallery Brand License (FBL)](LICENSE)** — free to use, protected against rebranding.
+The application icon is transparent outside its brand frame, with glossy black only inside the frame.

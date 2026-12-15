@@ -2,13 +2,8 @@
   "appId": "io.github.arjcodex.arjogallery",
   "appName": "ARJO Gallery",
   "webDir": "www",
-  "backgroundColor": "#0A0A0C",
+  "backgroundColor": "#2A0208",
   "android": {
     "allowMixedContent": false
-  },
-  "plugins": {
-    "SplashScreen": {
-      "launchShowDuration": 0
-    }
   }
 }
