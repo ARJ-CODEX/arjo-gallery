@@ -47,3 +47,9 @@ Reusable engineering lessons from the ARJO Gallery audit and upgrade. Apply thes
 - Keep meaningful artwork inside the maskable safe zone. Test circle, squircle, and rounded-square launcher masks plus 32–96 px sizes; the home-screen icon must remain clear and complete, never cropped.
 - Measure the brand color balance in the final raster. ARJO artwork should read red first, with black support and gold accents.
 - Icons are transparent outside the brand frame, with glossy black only inside the frame.
+
+## User guide and distinct experience
+
+- Keep the complete guide both in GitHub (`GUIDE.md`) and inside the app.
+- Give each app a distinct menu/animation character when needed so apps do not feel repetitive.
+- Record approved rules and lessons learned, then reuse them in later apps.
