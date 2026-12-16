@@ -79,3 +79,15 @@ Reusable engineering lessons from the ARJO Gallery audit and upgrade. Apply thes
 - Render previews at display resolution (CSS size x DPR, capped), transform a downscaled source for slider-rate work, draw thumbnails into canvases instead of encoding data URLs, and never resize a canvas backing store when dimensions are unchanged.
 - Reduced motion means off: `animation: none`, `transition: none`, and no hover/active transform states — a 0.01 ms duration still flashes transforms. Hover lifts belong inside `@media (hover: hover)`.
 - Measure before and after with the same seeded workload (scroll frame deltas, slider drag, search, tab switch, long tasks) in a real browser engine; report the environment, since shared-CPU numbers are comparative, not device truth.
+
+## Crash-safe replacement, metadata leakage, and grid geometry
+
+- Replacing every record in a store is never atomic at scale. Journal it: stage the replacement set with the live data untouched, flip one journal record to "ready", then commit idempotently (copy deletes its staging entry in the same transaction; credential swap and journal clear share one transaction). Recovery must need no secret, run before unlock, and be tested by simulating both crash points.
+- Verify-before-rewrite is necessary but not sufficient for PIN change: interruption during the rewrite itself is the data-loss case. The same applies to backup restore.
+- Encrypted payloads still leak through plaintext companions: `added`, `type`, and `size` beside ciphertext, and index entries repeating them. Put every descriptive field inside the encrypted metadata, strip payloads to `{iv, ciphertext}`, migrate legacy records on unlock, and assert absence in tests.
+- Locking must clear every decrypted surface, including an editor opened from the vault. Track the source of the open photo and dirty state; warn before auto-lock discards unsaved work, ask on manual lock, clear unconditionally on background lock.
+- `prompt()` shows PINs in plain text and cannot be styled or trapped. Secure entry means password fields in a real dialog with Back/Close and inline errors.
+- Grid cells need an owner for their aspect ratio. Width/height attributes plus `content-visibility` intrinsic sizing stretched cells into tall strips; the cell now owns `aspect-ratio: 1` and the image fills it. Assert cell geometry in a browser, not just DOM counts.
+- Redaction must destroy detail without optional APIs: pixelate from a region snapshot first, blur second. Drawing a canvas onto itself is not a reliable blur. Measure gradient-energy collapse, not color counts.
+- Large-font support means rem typography and rem breakpoints: pixel breakpoints cannot see a 200% font setting. Test 320 px with a doubled root font size for overflow, tab reachability, modal fit, and guide/toast overlap.
+- A list cache that holds every original blob is a memory bug with good search speed. Split index/thumbnail/original stores for the Library too, page thumbnails, and reuse object URLs by id with an LRU cap.

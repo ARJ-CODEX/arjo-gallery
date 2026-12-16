@@ -701,6 +701,8 @@ const studio = {
   redactions: [],
   redacting: false,
   comparing: false,
+  fromVault: false,
+  savedSnapshot: "",
   history: [],
   future: [],
 };
@@ -852,15 +854,48 @@ function renderTo(canvas, work, withFx, options = {}) {
   if (withFx) applyOverlays(g, work.width, work.height, withFx);
   drawStudioFinish(g, work.width, work.height);
 }
+function redactionPlan(w, h, box) {
+  const x = Math.max(0, Math.floor(box.x * w));
+  const y = Math.max(0, Math.floor(box.y * h));
+  const bw = Math.min(w - x, Math.max(1, Math.ceil(box.w * w)));
+  const bh = Math.min(h - y, Math.max(1, Math.ceil(box.h * h)));
+  // Pixel block is large enough that faces, plates, and text are destroyed,
+  // not merely softened, even on browsers without CanvasRenderingContext2D.filter.
+  const block = Math.max(10, Math.round(Math.min(w, h) / 26));
+  return { x, y, bw, bh, block, smallW: Math.max(1, Math.round(bw / block)), smallH: Math.max(1, Math.round(bh / block)) };
+}
+function canvasFilterSupported(g) {
+  if (!("filter" in g)) return false;
+  const previous = g.filter;
+  try {
+    g.filter = "blur(2px)";
+    const supported = g.filter === "blur(2px)";
+    g.filter = previous || "none";
+    return supported;
+  } catch { return false; }
+}
 function drawStudioFinish(g, w, h) {
   for (const box of studio.redactions || []) {
-    const x = box.x * w, y = box.y * h, bw = box.w * w, bh = box.h * h;
+    const { x, y, bw, bh, smallW, smallH } = redactionPlan(w, h, box);
+    if (bw < 2 || bh < 2) continue;
+    // Snapshot the region first: drawing a canvas onto itself is a no-op
+    // or undefined in some engines, which would leave private detail visible.
+    const region = document.createElement("canvas");
+    region.width = bw; region.height = bh;
+    region.getContext("2d").drawImage(g.canvas, x, y, bw, bh, 0, 0, bw, bh);
+    // Pixelate (destroys detail everywhere), then blur on top where supported.
+    const small = document.createElement("canvas");
+    small.width = smallW; small.height = smallH;
+    const sg = small.getContext("2d");
+    sg.imageSmoothingEnabled = true;
+    sg.drawImage(region, 0, 0, smallW, smallH);
     g.save();
     g.beginPath(); g.rect(x, y, bw, bh); g.clip();
-    g.filter = `blur(${Math.max(8, Math.round(Math.min(w, h) / 45))}px)`;
-    g.drawImage(g.canvas, 0, 0);
+    g.imageSmoothingEnabled = false;
+    if (canvasFilterSupported(g)) g.filter = `blur(${Math.max(6, Math.round(Math.min(w, h) / 60))}px)`;
+    g.drawImage(small, x, y, bw, bh);
     g.restore();
-    g.save(); g.fillStyle = "rgba(11,11,15,0.18)"; g.fillRect(x, y, bw, bh); g.restore();
+    g.save(); g.fillStyle = "rgba(11,11,15,0.28)"; g.fillRect(x, y, bw, bh); g.restore();
   }
   const caption = String(studio.caption || "").trim();
   if (caption) {
@@ -879,6 +914,12 @@ function drawStudioFinish(g, w, h) {
 }
 function studioSnapshot() {
   return JSON.stringify({ preset: studio.preset, adj: studio.adj, rotate: studio.rotate, flipH: studio.flipH, flipV: studio.flipV, crop: studio.crop, cropX: studio.cropX, cropY: studio.cropY, straighten: studio.straighten, caption: studio.caption, captionPosition: studio.captionPosition, captionSize: studio.captionSize, redactions: studio.redactions });
+}
+function studioIsDirty() {
+  return Boolean(studio.bitmap) && studioSnapshot() !== studio.savedSnapshot;
+}
+function markStudioSaved() {
+  studio.savedSnapshot = studioSnapshot();
 }
 function applyStudioSnapshot(text) {
   const value = JSON.parse(text);
@@ -1101,31 +1142,55 @@ function buildStudioUI() {
   });
 }
 
-function closeStudioPhoto() {
+function clearStudioPhoto(options = {}) {
   cancelStudioWork();
   studio.bitmap?.close?.();
   studio.bitmap = null;
   studio.comparing = false;
+  studio.fromVault = false;
+  studio.name = "photo";
+  studio.caption = "";
+  studio.redactions = [];
+  studio.history = [];
+  studio.future = [];
+  studio.savedSnapshot = "";
   invalidatePreviewCache();
+  previewSource = null;
+  previewSourceBitmap = null;
+  const canvas = $("edit-canvas");
+  if (canvas) { canvas.width = 1; canvas.height = 1; }
+  document.querySelectorAll("canvas.preset-thumb").forEach((thumb) => { thumb.width = 1; thumb.height = 1; });
+  $("caption-text").value = "";
+  $("export-name").value = "";
   $("studio-workbench").hidden = true;
   $("studio-empty").hidden = false;
   $("img-dims").textContent = "";
   $("exif-note").textContent = "";
-  switchView("studio");
-  $("open-photo-btn")?.focus({ preventScroll: true });
+  if (!options.keepView) {
+    switchView("studio");
+    $("open-photo-btn")?.focus({ preventScroll: true });
+  }
+}
+function closeStudioPhoto() {
+  if (studioIsDirty()
+    && !confirm("You have unsaved Studio edits. Go back and discard them?")) return;
+  clearStudioPhoto();
 }
 
-async function loadStudioFile(file) {
+async function loadStudioFile(file, options = {}) {
   if (!file || !file.type.startsWith("image/")) {
     toast("Please pick an image file", "error");
     return;
   }
+  if (studio.bitmap && studioIsDirty() && !options.force
+    && !confirm("You have unsaved Studio edits. Replace this photo and discard them?")) return;
   const openButton = $("studio-workbench").hidden ? $("open-photo-btn") : $("replace-photo-btn");
   setBusy(openButton, true, "Opening…");
   try {
     const bitmap = await decodeImageBlob(file);
     studio.bitmap?.close?.();
     studio.bitmap = bitmap;
+    studio.fromVault = options.fromVault === true;
     studio.name = sanitizeFilename(file.name.replace(/\.[^.]+$/, ""), "photo");
     studio.sizeBytes = file.size;
     studio.isJpeg = file.type === "image/jpeg";
@@ -1172,7 +1237,7 @@ async function loadStudioFile(file) {
       $("exif-note").textContent = `Loaded ${mp} MP — the inspector reads JPEG EXIF only, and exports are re-encoded clean.`;
     }
 
-    syncStudioControls(); pushStudioHistory();
+    syncStudioControls(); pushStudioHistory(); markStudioSaved();
     renderStudio();
     scheduleThumbRefresh();
     toast("Photo loaded — make it bold!", "success");
@@ -1281,8 +1346,8 @@ function bindStudioEvents() {
   const canvas = $("edit-canvas");
   canvas.addEventListener("pointerdown", (event) => { if (!studio.redacting) return; const r = canvas.getBoundingClientRect(); redactStart = { x: (event.clientX - r.left) / r.width, y: (event.clientY - r.top) / r.height }; canvas.setPointerCapture?.(event.pointerId); });
   canvas.addEventListener("pointerup", (event) => { if (!studio.redacting || !redactStart) return; const r = canvas.getBoundingClientRect(); const end = { x: (event.clientX - r.left) / r.width, y: (event.clientY - r.top) / r.height }; const box = { x: Math.min(redactStart.x, end.x), y: Math.min(redactStart.y, end.y), w: Math.abs(end.x - redactStart.x), h: Math.abs(end.y - redactStart.y) }; redactStart = null; if (box.w > 0.015 && box.h > 0.015) { studio.redactions.push(box); pushStudioHistory(); scheduleStudioRender(); } });
-  $("save-library-btn").addEventListener("click", async (event) => { const button = event.currentTarget; setBusy(button, true, "Saving…"); try { const { blob, name } = await buildExportBlob(); await libraryAddBlob(blob, name.replace(/\.[^.]+$/, "")); toast("Saved to Library", "success"); } catch (error) { toast(error.message || "Could not save to Library.", "error"); } finally { setBusy(button, false); } });
-  $("share-photo-btn").addEventListener("click", async (event) => { const button = event.currentTarget; setBusy(button, true, "Preparing…"); try { const { blob, name } = await buildExportBlob(); const shared = await shareBlob(blob, name); toast(shared ? "Share sheet opened." : "Sharing is unavailable here, so a clean copy was downloaded.", "success"); } catch (error) { if (error.name !== "AbortError") toast(error.message || "Could not share this photo.", "error"); } finally { setBusy(button, false); } });
+  $("save-library-btn").addEventListener("click", async (event) => { const button = event.currentTarget; setBusy(button, true, "Saving…"); try { const { blob, name } = await buildExportBlob(); await libraryAddBlob(blob, name.replace(/\.[^.]+$/, "")); markStudioSaved(); toast("Saved to Library", "success"); } catch (error) { toast(error.message || "Could not save to Library.", "error"); } finally { setBusy(button, false); } });
+  $("share-photo-btn").addEventListener("click", async (event) => { const button = event.currentTarget; setBusy(button, true, "Preparing…"); try { const { blob, name } = await buildExportBlob(); const shared = await shareBlob(blob, name); markStudioSaved(); toast(shared ? "Share sheet opened." : "Sharing is unavailable here, so a clean copy was downloaded.", "success"); } catch (error) { if (error.name !== "AbortError") toast(error.message || "Could not share this photo.", "error"); } finally { setBusy(button, false); } });
 
   $("save-vault-btn").addEventListener("click", async (event) => {
     if (!vault.unlocked || !vault.key) {
@@ -1295,6 +1360,7 @@ function bindStudioEvents() {
     try {
       const { blob, name } = await buildExportBlob();
       await vaultAddBlob(blob, name.replace(/\.[^.]+$/, ""));
+      markStudioSaved();
       toast("Encrypted copy saved into the Vault 🔐", "success");
     } catch (error) {
       console.error(error);
@@ -1342,6 +1408,7 @@ async function exportPhoto(event) {
   try {
     const { blob, name } = await buildExportBlob();
     download(blob, name);
+    markStudioSaved();
     toast(`Exported ${formatBytes(blob.size)} — metadata stripped ✅`, "success");
   } catch (error) {
     console.error(error);
@@ -1353,7 +1420,68 @@ async function exportPhoto(event) {
 
 
 /* ================= library ================= */
-const library = { photos: [], selected: new Set(), selecting: false, shown: PAGE_SIZE, objectUrls: new Set(), loaded: false, renderGen: 0 };
+const library = { photos: [], selected: new Set(), selecting: false, shown: PAGE_SIZE, thumbUrls: new Map(), loaded: false, renderGen: 0 };
+const LIBRARY_THUMB_CACHE_LIMIT = 300;
+/* Library index entries carry organization metadata only — never the full
+   photo blob. Full records stay in "library", thumbnails in "libraryThumbs",
+   so listing/searching a large library does not hold every original in RAM. */
+function libraryIndexEntry(record) {
+  return {
+    id: record.id,
+    name: record.name,
+    added: record.added || 0,
+    modified: record.modified || record.added || 0,
+    size: record.size || record.blob?.size || 0,
+    type: record.type || record.blob?.type || "application/octet-stream",
+    width: record.width || 0,
+    height: record.height || 0,
+    ...normalizePhotoMeta(record),
+  };
+}
+async function ensureLibraryIndex() {
+  const [photoIds, indexIds, thumbIds] = await Promise.all([
+    idbGetAllKeys("library"), idbGetAllKeys("libraryIndex"), idbGetAllKeys("libraryThumbs"),
+  ]);
+  const indexed = new Set(indexIds);
+  const thumbed = new Set(thumbIds);
+  const photoIdSet = new Set(photoIds);
+  for (const id of photoIds) {
+    if (indexed.has(id) && thumbed.has(id)) continue;
+    const record = await idbGet("library", id); // one original at a time
+    if (!record?.blob) continue;
+    const thumb = record.thumb instanceof Blob ? record.thumb : await makeThumbBlob(record.blob, 360).catch(() => null);
+    const writes = [{ store: "libraryIndex", value: libraryIndexEntry(record) }];
+    if (thumb) writes.push({ store: "libraryThumbs", value: { id, thumb } });
+    await idbWriteStores(writes);
+  }
+  const stale = [...new Set([...indexIds, ...thumbIds])].filter((id) => !photoIdSet.has(id));
+  if (stale.length) {
+    await idbWriteStores(stale.flatMap((id) => [
+      { store: "libraryIndex", delete: id },
+      { store: "libraryThumbs", delete: id },
+    ]));
+  }
+}
+function libraryThumbUrl(id, blob) {
+  let url = library.thumbUrls.get(id);
+  if (url) {
+    library.thumbUrls.delete(id);
+    library.thumbUrls.set(id, url); // refresh LRU position
+    return url;
+  }
+  url = URL.createObjectURL(blob);
+  library.thumbUrls.set(id, url);
+  while (library.thumbUrls.size > LIBRARY_THUMB_CACHE_LIMIT) {
+    const [oldestId, oldestUrl] = library.thumbUrls.entries().next().value;
+    URL.revokeObjectURL(oldestUrl);
+    library.thumbUrls.delete(oldestId);
+  }
+  return url;
+}
+function libraryDropThumbUrl(id) {
+  const url = library.thumbUrls.get(id);
+  if (url) { URL.revokeObjectURL(url); library.thumbUrls.delete(id); }
+}
 // Entrance motion is capped to the first screenful of cells; animating all
 // 120 cells of a page at once is a guaranteed jank spike on phones.
 const CELL_ENTER_LIMIT = 24;
@@ -1373,7 +1501,7 @@ function markCellEnter(button, index) {
   button.classList.add("cell-enter");
   button.style.setProperty("--enter-delay", `${Math.min(index, 12) * 24}ms`);
 }
-function libraryRevokeUrls() { library.objectUrls.forEach((url) => URL.revokeObjectURL(url)); library.objectUrls.clear(); }
+function libraryRevokeUrls() { library.thumbUrls.forEach((url) => URL.revokeObjectURL(url)); library.thumbUrls.clear(); }
 async function libraryAddBlob(blob, name, meta = {}) {
   if (!(blob instanceof Blob) || !blob.type.startsWith("image/")) throw new Error("Only image files can be added to the Library.");
   const bitmap = await decodeImageBlob(blob);
@@ -1381,9 +1509,13 @@ async function libraryAddBlob(blob, name, meta = {}) {
   let thumb;
   try { thumb = await makeThumbBlob(blob, 360, bitmap); } finally { bitmap.close?.(); }
   const record = { id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, name: sanitizeFilename(name, "photo"), added: Date.now(), modified: Date.now(), size: blob.size, type: blob.type, width, height, blob, thumb, ...normalizePhotoMeta(meta) };
-  await idbPut("library", record);
+  await idbWriteStores([
+    { store: "library", value: record },
+    { store: "libraryIndex", value: libraryIndexEntry(record) },
+    { store: "libraryThumbs", value: { id: record.id, thumb } },
+  ]);
   library.loaded = false;
-  return record;
+  return libraryIndexEntry(record);
 }
 async function libraryImportFiles(files) {
   const images = [...files].filter((file) => file.type.startsWith("image/")).slice(0, MAX_LIBRARY_IMPORT);
@@ -1406,20 +1538,32 @@ async function renderLibrary(options = {}) {
   // of re-reading every blob from IndexedDB on each keystroke; mutations
   // pass { reload: true } or clear library.loaded.
   if (options.reload || !library.loaded) {
-    const records = (await idbGetAll("library").catch(() => [])).filter((photo) => photo?.id && photo.blob instanceof Blob).map((photo) => ({ ...photo, ...normalizePhotoMeta(photo) }));
+    await ensureLibraryIndex().catch((error) => console.error(error));
+    const records = (await idbGetAll("libraryIndex").catch(() => [])).filter((photo) => photo?.id).map((photo) => ({ ...photo, ...normalizePhotoMeta(photo) }));
     if (gen !== library.renderGen) return; // a newer render superseded this one
     library.photos = records;
     library.loaded = true;
   }
   refreshAlbumSelect($("library-album-filter"), cleanStringList(library.photos.flatMap((photo) => photo.albums), 200));
   const photos = currentLibraryPhotos();
-  const grid = $("library-grid"); libraryRevokeUrls();
+  const grid = $("library-grid");
+  // Fetch only the visible page of thumbnails; object URLs are cached by id
+  // and reused across search/filter renders instead of recreated per keystroke.
+  const pagePhotos = photos.slice(0, library.shown);
+  const missingThumbs = pagePhotos.filter((photo) => !library.thumbUrls.has(photo.id));
+  if (missingThumbs.length) {
+    await mapLimit(missingThumbs, VAULT_PARALLEL, async (photo) => {
+      const entry = await idbGet("libraryThumbs", photo.id).catch(() => null);
+      if (entry?.thumb instanceof Blob) libraryThumbUrl(photo.id, entry.thumb);
+    });
+    if (gen !== library.renderGen) return;
+  }
   const density = localStorage.getItem("ag-density") || "comfortable";
   if (document.body.dataset.density !== density) document.body.dataset.density = density;
   // Build off-DOM and swap once: appending 120 cells one by one to the live
   // grid forces repeated layout of the whole page.
   const fragment = document.createDocumentFragment();
-  photos.slice(0, library.shown).forEach((photo, index) => {
+  pagePhotos.forEach((photo, index) => {
     const li = document.createElement("li");
     const button = document.createElement("button"); button.type = "button"; button.className = "vault-cell library-cell" + (library.selected.has(photo.id) ? " selected" : "");
     button.dataset.photoId = photo.id;
@@ -1427,7 +1571,7 @@ async function renderLibrary(options = {}) {
     markCellEnter(button, index);
     button.setAttribute("aria-label", `${library.selecting ? "Select" : "Open"} ${photo.name}`);
     button.setAttribute("aria-pressed", String(library.selected.has(photo.id)));
-    const img = document.createElement("img"); const url = URL.createObjectURL(photo.thumb || photo.blob); library.objectUrls.add(url); img.src = url; img.alt = ""; img.width = 360; img.height = 360;
+    const img = document.createElement("img"); const url = library.thumbUrls.get(photo.id); if (url) img.src = url; img.alt = ""; img.width = 360; img.height = 360;
     // First screenful loads eagerly; the rest stays lazy and low priority.
     img.loading = index < 12 ? "eager" : "lazy"; img.decoding = "async";
     if (index >= 12) img.fetchPriority = "low";
@@ -1464,29 +1608,65 @@ async function renderLibrary(options = {}) {
   $("library-selected-count").textContent = `${library.selected.size} selected`;
 }
 async function updateLibraryPhotos(ids, updater) {
-  for (const id of ids) { const record = await idbGet("library", id); if (record) await idbPut("library", { ...record, ...updater(record), modified: Date.now() }); }
+  for (const id of ids) {
+    const record = await idbGet("library", id);
+    if (!record) continue;
+    const updated = { ...record, ...updater(record), modified: Date.now() };
+    await idbWriteStores([
+      { store: "library", value: updated },
+      { store: "libraryIndex", value: libraryIndexEntry(updated) },
+    ]);
+  }
   await renderLibrary({ reload: true });
+}
+async function libraryRecord(id) {
+  const record = await idbGet("library", id);
+  if (!record?.blob) throw new Error("Library photo was not found.");
+  return record;
 }
 async function libraryBatch(action) {
   const ids = [...library.selected];
   if (!ids.length) { toast("Select at least one photo.", "error"); return; }
-  const records = library.photos.filter((photo) => ids.includes(photo.id));
+  const entries = library.photos.filter((photo) => ids.includes(photo.id));
   if (action === "favorite") await updateLibraryPhotos(ids, (r) => ({ favorite: !r.favorite }));
   else if (action === "archive") await updateLibraryPhotos(ids, (r) => ({ archived: !r.archived, trashed: false }));
   else if (action === "trash") await updateLibraryPhotos(ids, (r) => ({ trashed: !r.trashed }));
-  else if (action === "album") { const album = prompt("Album name"); if (album?.trim()) await updateLibraryPhotos(ids, (r) => ({ albums: cleanStringList([...(r.albums || []), album.trim()]) })); }
-  else if (action === "delete") { if (!confirm(`Delete ${ids.length} photo(s) forever? This cannot be undone.`)) return; for (const id of ids) await idbDelete("library", id); library.selected.clear(); await renderLibrary({ reload: true }); }
+  else if (action === "album") { const album = await askTextEntry("Album name", "Add selected photos to album"); if (album?.trim()) await updateLibraryPhotos(ids, (r) => ({ albums: cleanStringList([...(r.albums || []), album.trim()]) })); }
+  else if (action === "delete") { if (!confirm(`Delete ${ids.length} photo(s) forever? This cannot be undone.`)) return; for (const id of ids) { libraryDropThumbUrl(id); await idbWriteStores([{ store: "library", delete: id }, { store: "libraryIndex", delete: id }, { store: "libraryThumbs", delete: id }]); } library.selected.clear(); await renderLibrary({ reload: true }); }
   else if (action === "export" || action === "share") {
     const files = [];
-    for (const record of records) { const cleaned = await reencodeImageBlob(record.blob, { preferredType: record.type === "image/png" ? "image/png" : "image/jpeg", quality: 0.92, background: "#ffffff" }); files.push(new File([cleaned.blob], withCorrectExtension(record.name + "-clean", cleaned.blob.type), { type: cleaned.blob.type })); }
+    for (const entry of entries) { const record = await libraryRecord(entry.id); const cleaned = await reencodeImageBlob(record.blob, { preferredType: record.type === "image/png" ? "image/png" : "image/jpeg", quality: 0.92, background: "#ffffff" }); files.push(new File([cleaned.blob], withCorrectExtension(record.name + "-clean", cleaned.blob.type), { type: cleaned.blob.type })); }
     if (action === "share" && navigator.canShare?.({ files })) await navigator.share({ files, title: "ARJO Gallery photos" });
     else files.forEach((file) => download(file, file.name));
     toast(`${files.length} metadata-clean cop${files.length === 1 ? "y" : "ies"} prepared`, "success");
   } else if (action === "vault") {
     if (!vault.unlocked || !vault.key) { toast("Unlock the Vault first.", "error"); switchView("vault"); return; }
-    for (const record of records) await vaultAddBlob(record.blob, record.name);
-    await renderVaultGrid(); toast(`${records.length} encrypted cop${records.length === 1 ? "y" : "ies"} saved in Vault`, "success");
+    for (const entry of entries) { const record = await libraryRecord(entry.id); await vaultAddBlob(record.blob, record.name); }
+    await renderVaultGrid(); toast(`${entries.length} encrypted cop${entries.length === 1 ? "y" : "ies"} saved in Vault`, "success");
   }
+}
+let textEntryResolve = null;
+function askTextEntry(label, title) {
+  return new Promise((resolve) => {
+    textEntryResolve = resolve;
+    $("text-entry-title").textContent = title || label;
+    $("text-entry-label").textContent = label;
+    $("text-entry-input").value = "";
+    openModal("text-entry-modal");
+  });
+}
+function settleTextEntry(value) {
+  const resolve = textEntryResolve;
+  textEntryResolve = null;
+  closeModal("text-entry-modal", { force: true });
+  resolve?.(value);
+}
+function bindTextEntryEvents() {
+  $("text-entry-submit").addEventListener("click", () => settleTextEntry($("text-entry-input").value));
+  ["text-entry-back", "text-entry-close", "text-entry-cancel"].forEach((id) => $(id).addEventListener("click", () => settleTextEntry(null)));
+  $("text-entry-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") settleTextEntry(event.currentTarget.value);
+  });
 }
 function bindLibraryEvents() {
   $("library-add-btn").addEventListener("click", () => $("library-file").click());
@@ -1512,7 +1692,7 @@ function bindLibraryEvents() {
     $("library-selection-bar").hidden = !library.selecting;
     $("library-selected-count").textContent = `${library.selected.size} selected`;
   });
-  $("library-new-album-btn").addEventListener("click", async () => { const album = prompt("New album name"); if (!album?.trim()) return; if (!library.selected.size) { toast("Select photos, then choose Album to add them.", "error"); return; } await updateLibraryPhotos([...library.selected], (r) => ({ albums: cleanStringList([...(r.albums || []), album.trim()]) })); });
+  $("library-new-album-btn").addEventListener("click", async () => { if (!library.selected.size) { toast("Select photos, then choose Album to add them.", "error"); return; } const album = await askTextEntry("New album name", "Create album for selected photos"); if (!album?.trim()) return; await updateLibraryPhotos([...library.selected], (r) => ({ albums: cleanStringList([...(r.albums || []), album.trim()]) })); });
   document.querySelectorAll("[data-library-batch]").forEach((button) => button.addEventListener("click", () => libraryBatch(button.dataset.libraryBatch).catch((error) => { if (error.name !== "AbortError") toast(error.message || "Batch action failed.", "error"); })));
   const zone = $("library-dropzone");
   ["dragenter", "dragover"].forEach((name) => zone.addEventListener(name, (event) => { event.preventDefault(); zone.classList.add("dragging"); }));
@@ -1523,7 +1703,7 @@ function bindLibraryEvents() {
 /* ================= vault ================= */
 
 const DB_NAME = "arjogallery";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 let dbPromise = null;
 
 function openDB() {
@@ -1540,6 +1720,13 @@ function openDB() {
       // the migration source, so existing vaults upgrade in place.
       if (!db.objectStoreNames.contains("vaultIndex")) db.createObjectStore("vaultIndex", { keyPath: "id" });
       if (!db.objectStoreNames.contains("vaultThumbs")) db.createObjectStore("vaultThumbs", { keyPath: "id" });
+      // v4: staging store for journaled, crash-safe PIN change / restore,
+      // plus Library index/thumbnail stores so listing and searching never
+      // load every full photo blob into memory. Existing stores remain the
+      // migration source; nothing is deleted by the upgrade.
+      if (!db.objectStoreNames.contains("vaultStaging")) db.createObjectStore("vaultStaging", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("libraryIndex")) db.createObjectStore("libraryIndex", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("libraryThumbs")) db.createObjectStore("libraryThumbs", { keyPath: "id" });
     };
     req.onsuccess = () => {
       const db = req.result;
@@ -1599,16 +1786,24 @@ async function idbWriteStores(writes) {
 /* Index entries carry only encrypted name/meta plus sizes: no photo or
    thumbnail ciphertext, so listing/searching never loads originals. */
 function vaultIndexEntry(record) {
+  // No plaintext date, size, or type: those live inside the encrypted meta
+  // payload (metaV 2). Only the id and encrypted name/meta are indexed, so
+  // someone with database access learns record count and ciphertext sizes,
+  // not when photos were added or what format they are.
   return {
     id: record.id,
-    added: record.added || 0,
     version: 2,
+    metaV: 2,
     encrypted: true,
     name: record.name,
     meta: record.meta || null,
-    size: record.photo?.size || 0,
-    type: record.photo?.type || "application/octet-stream",
   };
+}
+/* Strip plaintext type/size from an encrypted payload before storage.
+   The real type/size travel inside the encrypted meta payload instead. */
+function stripEncryptedPayload(payload) {
+  if (!payload) return payload;
+  return { iv: payload.iv, ciphertext: payload.ciphertext };
 }
 function vaultThumbEntry(record) {
   return { id: record.id, thumb: record.thumb };
@@ -1639,8 +1834,12 @@ async function ensureVaultIndex() {
   const indexed = new Set(indexIds);
   const thumbed = new Set(thumbIds);
   const photoIdSet = new Set(photoIds);
+  const legacyIndexIds = new Set();
+  for (const entry of await idbGetAll("vaultIndex")) {
+    if (entry && entry.metaV !== 2) legacyIndexIds.add(entry.id);
+  }
   for (const id of photoIds) {
-    if (indexed.has(id) && thumbed.has(id)) continue;
+    if (indexed.has(id) && thumbed.has(id) && !legacyIndexIds.has(id)) continue;
     const record = await idbGet("photos", id);
     if (!record?.encrypted) continue; // plaintext legacy: migration handles it
     await idbWriteStores([
@@ -1655,6 +1854,150 @@ async function ensureVaultIndex() {
       { store: "vaultThumbs", delete: id },
     ]));
   }
+}
+
+/* ================= journaled vault replacement (PIN change / restore) =================
+   Replacing every vault record is not one IndexedDB transaction at vault
+   scale, so it runs as a journaled two-phase operation:
+   1. "staging": new encrypted records are written to vaultStaging one at a
+      time. The live vault is untouched. A crash here rolls back by simply
+      deleting the staging area; the old PIN keeps working.
+   2. "ready": one kv write flips the journal. From here recovery always
+      finishes the commit: staged records are copied over the live stores
+      (each copy deletes its staging entry in the same transaction), records
+      absent from the replacement set are deleted, and the PIN record is
+      swapped last in the same transaction that clears the journal.
+   Recovery needs no PIN: it only moves ciphertext. It runs at startup and
+   before unlock, so an interrupted change can never strand the vault in a
+   mixed old/new-key state. */
+const VAULT_JOURNAL_KEY = "vaultJournal";
+function vaultJournalAction(journal) {
+  if (!journal || typeof journal !== "object") return "none";
+  if (journal.state === "staging") return "rollback";
+  if (journal.state === "ready" && journal.pin && Array.isArray(journal.ids)) return "commit";
+  return "rollback"; // malformed journal: live vault was never touched in staging
+}
+async function clearVaultStaging() {
+  const ids = await idbGetAllKeys("vaultStaging");
+  if (ids.length) await idbWriteStores(ids.map((id) => ({ store: "vaultStaging", delete: id })));
+}
+async function commitVaultJournal(journal) {
+  const keep = new Set(journal.ids);
+  // Delete live records that are not part of the replacement set (restore).
+  for (const id of await idbGetAllKeys("photos")) {
+    if (!keep.has(id)) {
+      await idbWriteStores([
+        { store: "photos", delete: id },
+        { store: "vaultIndex", delete: id },
+        { store: "vaultThumbs", delete: id },
+      ]);
+    }
+  }
+  // Copy staged records over the live stores, one bounded record at a time.
+  for (const id of journal.ids) {
+    const record = await idbGet("vaultStaging", id);
+    if (!record) continue; // already copied before an interruption
+    await idbWriteStores([
+      { store: "photos", value: record },
+      { store: "vaultIndex", value: vaultIndexEntry(record) },
+      { store: "vaultThumbs", value: vaultThumbEntry(record) },
+      { store: "vaultStaging", delete: id },
+    ]);
+  }
+  // PIN swap and journal clear are one transaction: the vault is never
+  // observable with new records under the old PIN record or vice versa.
+  await idbWriteStores([
+    { store: "kv", value: journal.pin },
+    { store: "kv", delete: VAULT_JOURNAL_KEY },
+  ]);
+  invalidateVaultCache();
+}
+async function recoverVaultJournal() {
+  const journal = await idbGet("kv", VAULT_JOURNAL_KEY).catch(() => null);
+  const action = vaultJournalAction(journal);
+  if (action === "none") return "none";
+  if (action === "rollback") {
+    await clearVaultStaging();
+    await idbDelete("kv", VAULT_JOURNAL_KEY);
+    return "rolled-back";
+  }
+  await commitVaultJournal(journal);
+  return "committed";
+}
+/* Stage a full replacement set, flip the journal to ready, then commit.
+   `produce` is called once per id and must return the encrypted record;
+   plaintext/ciphertext for only one record is held at a time. If producing
+   a record fails, staging is rolled back and the live vault is untouched. */
+async function replaceVaultJournaled(kind, ids, pinRecord, produce) {
+  if (vault.operation) throw new Error("Another Vault operation is already running. Wait for it to finish.");
+  vault.operation = kind;
+  try {
+    await recoverVaultJournal();
+    await clearVaultStaging();
+    await idbPut("kv", { k: VAULT_JOURNAL_KEY, kind, state: "staging", ids, pin: pinRecord, startedAt: Date.now() });
+    try {
+      for (const id of ids) {
+        const record = await produce(id);
+        if (!record || record.id !== id) throw new Error("Vault replacement produced an invalid record.");
+        await idbPut("vaultStaging", record);
+      }
+    } catch (error) {
+      await clearVaultStaging().catch(() => {});
+      await idbDelete("kv", VAULT_JOURNAL_KEY).catch(() => {});
+      throw error;
+    }
+    const journal = { k: VAULT_JOURNAL_KEY, kind, state: "ready", ids, pin: pinRecord, startedAt: Date.now() };
+    await idbPut("kv", journal);
+    await commitVaultJournal(journal);
+  } finally {
+    vault.operation = null;
+  }
+}
+function assertVaultIdle() {
+  if (vault.operation) throw new Error("A Vault PIN change or restore is running. Wait for it to finish before changing Vault photos.");
+}
+
+/* Move legacy plaintext date/type/size into encrypted meta and strip them
+   from stored records. Runs once (kv flag), one record at a time, each
+   record updated in a single multi-store transaction, so interruption is
+   retry-safe and never loses a photo. */
+async function migrateVaultMetadata(key) {
+  const done = await idbGet("kv", "metaMigratedV2").catch(() => null);
+  if (done) return 0;
+  let migrated = 0;
+  for (const id of await idbGetAllKeys("photos")) {
+    const record = await idbGet("photos", id);
+    if (!record?.encrypted) continue;
+    const leaks = record.added !== undefined || record.photo?.type !== undefined
+      || record.photo?.size !== undefined || record.thumb?.type !== undefined;
+    if (!leaks) continue;
+    let meta = {};
+    try { meta = JSON.parse(await decryptText(key, record.meta, `meta:${id}`)); } catch { meta = {}; }
+    const cleanMeta = {
+      ...normalizePhotoMeta(meta),
+      added: Number(meta.added) || record.added || 0,
+      size: Number(meta.size) || record.photo?.size || 0,
+      type: meta.type || record.photo?.type || "application/octet-stream",
+    };
+    const updated = {
+      id,
+      version: 2,
+      encrypted: true,
+      photo: stripEncryptedPayload(record.photo),
+      thumb: stripEncryptedPayload(record.thumb),
+      name: record.name,
+      meta: await encryptText(key, JSON.stringify(cleanMeta), `meta:${id}`),
+    };
+    await idbWriteStores([
+      { store: "photos", value: updated },
+      { store: "vaultIndex", value: vaultIndexEntry(updated) },
+      { store: "vaultThumbs", value: vaultThumbEntry(updated) },
+    ]);
+    migrated++;
+  }
+  await idbPut("kv", { k: "metaMigratedV2", at: Date.now() });
+  if (migrated) invalidateVaultCache();
+  return migrated;
 }
 
 async function derivePinBits(pin, saltHex, iterations = VAULT_KDF_ITERATIONS) {
@@ -1793,6 +2136,7 @@ const vault = {
   renderGen: 0,
   indexLoaded: false,
   thumbUrls: new Map(),
+  operation: null,
 };
 
 // Any vault write invalidates the decrypted index cache; thumbnail object
@@ -1821,7 +2165,11 @@ function vaultMsg(text, kind) {
 }
 
 function touchVaultActivity() {
-  if (vault.unlocked && currentView === "vault") vault.lastActive = Date.now();
+  if (!vault.unlocked) return;
+  if (currentView === "vault" || (currentView === "studio" && studio.fromVault && studio.bitmap)) {
+    vault.lastActive = Date.now();
+    vault.lockWarned = false;
+  }
 }
 
 async function ensureEncryptionSalt(pinRecord) {
@@ -1859,15 +2207,14 @@ async function encryptedRecordFromPlaintext(record, key) {
     encryptBlob(key, photoBlob, `photo:${record.id}`),
     encryptBlob(key, thumbBlob, `thumb:${record.id}`),
     encryptText(key, sanitizeFilename(record.name, "photo"), `name:${record.id}`),
-    encryptText(key, JSON.stringify({ ...normalizePhotoMeta(record), added: record.added || Date.now() }), `meta:${record.id}`),
+    encryptText(key, JSON.stringify({ ...normalizePhotoMeta(record), added: record.added || Date.now(), size: photoBlob.size, type: photoBlob.type || "application/octet-stream" }), `meta:${record.id}`),
   ]);
   return {
     id: record.id,
-    added: record.added || Date.now(),
     version: 2,
     encrypted: true,
-    photo,
-    thumb,
+    photo: stripEncryptedPayload(photo),
+    thumb: stripEncryptedPayload(thumb),
     name,
     meta,
   };
@@ -2041,7 +2388,11 @@ function bindVaultEvents() {
     if (ok) toast(`${ok} photo${ok > 1 ? "s" : ""} encrypted in the vault 🔐`, "success");
   });
 
-  $("vault-lock-btn").addEventListener("click", () => lockVault("Vault locked 🔒"));
+  $("vault-lock-btn").addEventListener("click", () => {
+    if (studio.fromVault && studio.bitmap && studioIsDirty()
+      && !confirm("You have unsaved edits to a Vault photo in Studio. Locking clears that decrypted photo and discards the edits. Lock anyway?")) return;
+    lockVault("Vault locked 🔒");
+  });
   $("viewer-back").addEventListener("click", () => closeModal("viewer-modal"));
   $("viewer-close").addEventListener("click", () => closeModal("viewer-modal"));
   $("viewer-export-btn").addEventListener("click", exportViewerPhoto);
@@ -2051,10 +2402,15 @@ function bindVaultEvents() {
   $("viewer-original-btn").addEventListener("click", async () => { if (!viewer.photo || !confirm("Export the original file? It may contain GPS and device metadata.")) return; download(await viewerBlob(viewer.photo), viewer.photo.name); });
   $("viewer-zoom-btn").addEventListener("click", (event) => { const img = $("viewer-img"); const zoomed = img.classList.toggle("zoomed"); event.currentTarget.setAttribute("aria-pressed", String(zoomed)); });
   $("viewer-img").addEventListener("click", () => $("viewer-zoom-btn").click());
-  $("vault-change-pin-btn").addEventListener("click", changeVaultPin);
+  $("vault-change-pin-btn").addEventListener("click", openPinChangeModal);
+  $("pin-change-submit").addEventListener("click", changeVaultPin);
+  ["pin-change-back", "pin-change-close", "pin-change-cancel"].forEach((id) => $(id).addEventListener("click", () => {
+    $("pin-change-current").value = ""; $("pin-change-new").value = ""; $("pin-change-repeat").value = "";
+    closeModal("pin-change-modal");
+  }));
   $("viewer-prev-btn").addEventListener("click", () => { const i = viewer.list.findIndex((item) => item.id === viewer.photo?.id); if (i > 0) openPhotoViewer(viewer.source, viewer.list[i - 1], viewer.list); });
   $("viewer-next-btn").addEventListener("click", () => { const i = viewer.list.findIndex((item) => item.id === viewer.photo?.id); if (i >= 0 && i < viewer.list.length - 1) openPhotoViewer(viewer.source, viewer.list[i + 1], viewer.list); });
-  $("viewer-edit-btn").addEventListener("click", async () => { if (!viewer.photo) return; const photo = viewer.photo; const blob = await viewerBlob(photo); closeModal("viewer-modal", { force: true }); switchView("studio"); studio.fromVault = viewer.source === "vault"; await loadStudioFile(new File([blob], photo.name + extensionForType(blob.type), { type: blob.type })); });
+  $("viewer-edit-btn").addEventListener("click", async () => { if (!viewer.photo) return; const photo = viewer.photo; const blob = await viewerBlob(photo); const fromVault = viewer.source === "vault"; closeModal("viewer-modal", { force: true }); switchView("studio"); await loadStudioFile(new File([blob], photo.name + extensionForType(blob.type), { type: blob.type }), { fromVault }); });
   let vaultSearchTimer = null;
   $("vault-search").addEventListener("input", () => { clearTimeout(vaultSearchTimer); vaultSearchTimer = setTimeout(() => { vault.shown = PAGE_SIZE; renderVaultGrid(); }, 160); });
   ["vault-filter", "vault-album-filter", "vault-sort"].forEach((id) => $(id).addEventListener("change", () => { vault.shown = PAGE_SIZE; renderVaultGrid(); }));
@@ -2075,21 +2431,30 @@ function bindVaultEvents() {
     if (vault.unlocked) lockVault("Vault locked 🔒");
   });
   setInterval(() => {
-    if (!vault.unlocked) return;
+    if (!vault.unlocked || vault.operation) return;
     const minutes = Math.min(60, Math.max(1, Number(localStorage.getItem("ag-autolock") || 5)));
-    if (Date.now() - vault.lastActive > minutes * 60 * 1000) {
+    const idleMs = Date.now() - vault.lastActive;
+    const limitMs = minutes * 60 * 1000;
+    if (idleMs > limitMs) {
       lockVault(`Vault auto-locked after ${minutes} min of inactivity 🔒`);
+    } else if (limitMs - idleMs < 60000 && !vault.lockWarned) {
+      vault.lockWarned = true;
+      toast(studio.fromVault && studio.bitmap && studioIsDirty()
+        ? "Vault locks in under a minute and will clear your unsaved Studio edit. Save or export it now, or keep editing to stay unlocked."
+        : "Vault will auto-lock in under a minute. Interact with the Vault to stay unlocked.");
     }
   }, 15000);
 }
 
 async function unlockVault(pin, pinRecord) {
+  await recoverVaultJournal();
   const record = pinRecord || await ensureEncryptionSalt(await idbGet("kv", "pin"));
   vault.key = await deriveVaultKey(pin, record.encSalt);
   vault.unlocked = true;
   vault.lastActive = Date.now();
   const migration = await migratePlaintextVaultRecords(vault.key);
   await ensureVaultIndex();
+  await migrateVaultMetadata(vault.key).catch((error) => console.error("Vault metadata migration deferred", error));
   $("vault-setup").hidden = true;
   $("vault-unlock").hidden = true;
   $("vault-gate").hidden = true;
@@ -2124,6 +2489,12 @@ function clearViewerImage() {
 function lockVault(msg) {
   vault.unlocked = false;
   vault.key = null;
+  vault.lockWarned = false;
+  // A decrypted Vault photo open in Studio must not survive locking:
+  // bitmap, preview caches, preset thumbnails, caption, and history go.
+  if (studio.fromVault && studio.bitmap) clearStudioPhoto({ keepView: currentView !== "studio" });
+  ["pin-change-current", "pin-change-new", "pin-change-repeat"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
+  if (openModalId === "pin-change-modal") closeModal("pin-change-modal", { force: true });
   vault.renderGen++;
   vault.photos = [];
   vault.indexLoaded = false;
@@ -2145,6 +2516,7 @@ function lockVault(msg) {
 }
 
 async function vaultAddBlob(blob, name) {
+  assertVaultIdle();
   if (!vault.unlocked || !vault.key) throw new Error("Unlock the Vault first.");
   if (!(blob instanceof Blob) || !blob.type.startsWith("image/")) {
     throw new Error("Only image files can be added to the Vault.");
@@ -2156,15 +2528,14 @@ async function vaultAddBlob(blob, name) {
     encryptBlob(vault.key, blob, `photo:${id}`),
     encryptBlob(vault.key, thumbBlob, `thumb:${id}`),
     encryptText(vault.key, sanitizeFilename(name, "photo"), `name:${id}`),
-    encryptText(vault.key, JSON.stringify({ ...normalizePhotoMeta(), added: Date.now() }), `meta:${id}`),
+    encryptText(vault.key, JSON.stringify({ ...normalizePhotoMeta(), added: Date.now(), size: blob.size, type: blob.type || "application/octet-stream" }), `meta:${id}`),
   ]);
   await putVaultRecord({
     id,
-    added: Date.now(),
     version: 2,
     encrypted: true,
-    photo,
-    thumb,
+    photo: stripEncryptedPayload(photo),
+    thumb: stripEncryptedPayload(thumb),
     name: encryptedName,
     meta,
   });
@@ -2177,21 +2548,23 @@ async function decryptRecordName(record) {
 }
 async function decryptRecordMeta(record) {
   if (!record.encrypted || !record.meta) return normalizePhotoMeta(record);
-  try { const parsed = JSON.parse(await decryptText(vault.key, record.meta, `meta:${record.id}`)); return { ...normalizePhotoMeta(parsed), added: Number(parsed.added) || record.added || 0 }; }
+  try { const parsed = JSON.parse(await decryptText(vault.key, record.meta, `meta:${record.id}`)); return { ...normalizePhotoMeta(parsed), added: Number(parsed.added) || record.added || 0, size: Number(parsed.size) || record.photo?.size || 0, type: parsed.type || record.photo?.type || "application/octet-stream" }; }
   catch { return normalizePhotoMeta(); }
 }
 async function saveVaultMeta(recordOrId, meta) {
+  assertVaultIdle();
   const clean = normalizePhotoMeta(meta);
   const id = typeof recordOrId === "string" ? recordOrId : recordOrId.id;
   const record = await idbGet("photos", id);
   if (!record?.encrypted) throw new Error("Vault photo was not found.");
   invalidateVaultCache(id);
-  const updated = { ...record, meta: await encryptText(vault.key, JSON.stringify(clean), `meta:${id}`) };
+  const previous = await decryptRecordMeta(record);
+  const updated = { ...record, meta: await encryptText(vault.key, JSON.stringify({ ...clean, added: previous.added || 0, size: previous.size || 0, type: previous.type || "application/octet-stream" }), `meta:${id}`) };
   await idbWriteStores([
     { store: "photos", value: updated },
     { store: "vaultIndex", value: vaultIndexEntry(updated) },
   ]);
-  return { ...vaultIndexEntry(updated), name: await decryptRecordName(updated), meta: clean };
+  return { ...vaultIndexEntry(updated), name: await decryptRecordName(updated), meta: { ...clean, added: previous.added || 0, size: previous.size || 0, type: previous.type }, added: previous.added || 0, size: previous.size || 0, type: previous.type };
 }
 async function renderVaultGrid() {
   const grid = $("vault-grid");
@@ -2208,7 +2581,7 @@ async function renderVaultGrid() {
     if (gen !== vault.renderGen || !vault.unlocked) return;
     const photos = await mapLimit(entries, VAULT_PARALLEL, async (entry) => {
       const [meta, name] = await Promise.all([decryptRecordMeta(entry), decryptRecordName(entry)]);
-      return { ...entry, added: meta.added || entry.added, name, meta, size: entry.size || 0 };
+      return { ...entry, added: meta.added || 0, name, meta, size: meta.size || 0, type: meta.type || "application/octet-stream" };
     });
     if (gen !== vault.renderGen || !vault.unlocked) { vault.photos = []; return; }
     vault.photos = photos;
@@ -2226,7 +2599,8 @@ async function renderVaultGrid() {
       try {
         const entry = await idbGet("vaultThumbs", photo.id);
         if (!entry?.thumb) throw new Error("Vault thumbnail is missing.");
-        return { id: photo.id, url: trackObjectUrl(URL.createObjectURL(await decryptBlob(vault.key, entry.thumb, `thumb:${photo.id}`))) };
+        const thumbBlob = await decryptBlob(vault.key, entry.thumb, `thumb:${photo.id}`);
+        return { id: photo.id, url: trackObjectUrl(URL.createObjectURL(new Blob([thumbBlob], { type: "image/jpeg" }))) };
       } catch (reason) {
         console.error("Could not decrypt a vault thumbnail", reason);
         return { id: photo.id, url: null };
@@ -2277,9 +2651,14 @@ async function viewerBlob(photo) {
     // Grid entries are index-only; load this one photo ciphertext on demand.
     const record = photo.photo ? photo : await idbGet("photos", photo.id);
     if (!record?.photo) throw new Error("Vault photo was not found.");
-    return decryptBlob(vault.key, record.photo, `photo:${photo.id}`);
+    const blob = await decryptBlob(vault.key, record.photo, `photo:${photo.id}`);
+    // Stored payloads carry no plaintext type; the encrypted meta does.
+    return blob.type && blob.type !== "application/octet-stream" ? blob : new Blob([blob], { type: photo.type || photo.meta?.type || "image/jpeg" });
   }
-  return photo.blob;
+  if (photo.blob instanceof Blob) return photo.blob;
+  const record = await idbGet("library", photo.id);
+  if (!record?.blob) throw new Error("Library photo was not found.");
+  return record.blob;
 }
 async function openPhotoViewer(source, photo, list = [photo]) {
   try {
@@ -2318,9 +2697,10 @@ async function exportViewerPhoto(event, share = false) {
 }
 async function deleteViewerPhoto() {
   if (!viewer.photo) return;
+  if (viewer.source === "vault") { try { assertVaultIdle(); } catch (error) { toast(error.message, "error"); return; } }
   if (!confirm(`Delete “${viewer.photo.name}” ${viewer.source === "vault" ? "from the vault" : "from the Library"}? This cannot be undone.`)) return;
   if (viewer.source === "vault") await deleteVaultRecord(viewer.photo.id);
-  else await idbDelete("library", viewer.photo.id);
+  else { libraryDropThumbUrl(viewer.photo.id); await idbWriteStores([{ store: "library", delete: viewer.photo.id }, { store: "libraryIndex", delete: viewer.photo.id }, { store: "libraryThumbs", delete: viewer.photo.id }]); }
   closeModal("viewer-modal");
   if (viewer.source === "vault") await renderVaultGrid(); else await renderLibrary({ reload: true });
   toast("Deleted", "success");
@@ -2338,31 +2718,56 @@ async function toggleViewerFavorite() {
   $("viewer-favorite-btn").setAttribute("aria-pressed", String(meta.favorite));
 }
 function serializeEncryptedPayload(payload) {
-  return { iv: bytesToBase64(payload.iv), ciphertext: bytesToBase64(payload.ciphertext), type: payload.type, size: payload.size };
+  const out = { iv: bytesToBase64(payload.iv), ciphertext: bytesToBase64(payload.ciphertext) };
+  if (payload.type !== undefined) out.type = payload.type;
+  if (payload.size !== undefined) out.size = payload.size;
+  return out;
 }
 function deserializeEncryptedPayload(payload) {
   return { iv: base64ToBytes(payload.iv), ciphertext: base64ToBytes(payload.ciphertext).buffer, type: payload.type, size: payload.size };
 }
-async function changeVaultPin() {
+function openPinChangeModal() {
   if (!vault.unlocked || !vault.key) return;
-  const current = prompt("Current PIN"); if (!current) return;
-  const next = prompt("New PIN (6–12 digits)"); if (!/^\d{6,12}$/.test(next || "")) { toast("New PIN must be 6–12 digits.", "error"); return; }
-  const repeat = prompt("Repeat new PIN"); if (next !== repeat) { toast("New PINs do not match.", "error"); return; }
-  const pinRecord = await idbGet("kv", "pin");
-  if (!timingSafeEqual(await hashPin(current, pinRecord.salt, pinRecord.verifierIterations || 150000), pinRecord.hash)) { toast("Current PIN is incorrect.", "error"); return; }
-  if (!confirm("Re-encrypt every Vault photo with the new PIN? Keep this tab open until it finishes. Export an encrypted backup first for large vaults.")) return;
-  const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-  const encSalt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-  const newKey = await deriveVaultKey(next, encSalt);
-  const oldKey = vault.key;
-  const ids = await idbGetAllKeys("photos");
+  try { assertVaultIdle(); } catch (error) { toast(error.message, "error"); return; }
+  $("pin-change-current").value = "";
+  $("pin-change-new").value = "";
+  $("pin-change-repeat").value = "";
+  $("pin-change-msg").textContent = "";
+  openModal("pin-change-modal");
+}
+async function changeVaultPin(event) {
+  const button = event?.currentTarget || $("pin-change-submit");
+  const msg = $("pin-change-msg");
+  const current = $("pin-change-current").value.trim();
+  const next = $("pin-change-new").value.trim();
+  const repeat = $("pin-change-repeat").value.trim();
+  const fail = (text) => { msg.textContent = text; msg.className = "insight err"; };
+  if (!vault.unlocked || !vault.key) { fail("Unlock the Vault first."); return; }
+  if (!/^\d{4,12}$/.test(current)) { fail("Enter your current PIN."); return; }
+  if (!/^\d{6,12}$/.test(next)) { fail("New PIN must be 6–12 digits."); return; }
+  if (next !== repeat) { fail("New PINs do not match."); return; }
+  if (next === current) { fail("Choose a different PIN from the current one."); return; }
+  setBusy(button, true, "Re-encrypting…");
+  const wasUnlocked = vault.unlocked;
   try {
-    // Phase 1: verify every record decrypts with the current key, one record
-    // at a time, before anything is rewritten. A corrupt record aborts the
-    // change with the vault untouched.
+    const pinRecord = await idbGet("kv", "pin");
+    if (!pinRecord || !timingSafeEqual(await hashPin(current, pinRecord.salt, pinRecord.verifierIterations || 150000), pinRecord.hash)) {
+      fail("Current PIN is incorrect.");
+      return;
+    }
+    const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    const encSalt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    const newKey = await deriveVaultKey(next, encSalt);
+    const oldKey = vault.key;
+    const ids = [];
+    for (const id of await idbGetAllKeys("photos")) {
+      const record = await idbGet("photos", id);
+      if (record?.encrypted) ids.push(id);
+    }
+    // Verify every record decrypts with the current key before staging
+    // anything, one record at a time (bounded memory).
     for (const id of ids) {
       const record = await idbGet("photos", id);
-      if (!record?.encrypted) continue;
       await Promise.all([
         decryptBlob(oldKey, record.photo, `photo:${id}`),
         decryptBlob(oldKey, record.thumb, `thumb:${id}`),
@@ -2370,35 +2775,45 @@ async function changeVaultPin() {
         record.meta ? decryptText(oldKey, record.meta, `meta:${id}`) : Promise.resolve(),
       ]);
     }
-    // Phase 2: re-encrypt and store one record at a time (bounded memory:
-    // a single photo's plaintext plus its new ciphertext). The PIN record
-    // is replaced last, after every record uses the new key.
-    for (const id of ids) {
+    const updatedPin = { k: "pin", salt, encSalt, hash: await hashPin(next, salt), verifierIterations: VAULT_KDF_ITERATIONS, version: 2, failedAttempts: 0, lockedUntil: 0 };
+    await replaceVaultJournaled("pin-change", ids, updatedPin, async (id) => {
       const record = await idbGet("photos", id);
-      if (!record?.encrypted) continue;
       const [photoBlob, thumbBlob, name, meta] = await Promise.all([
         decryptBlob(oldKey, record.photo, `photo:${id}`),
         decryptBlob(oldKey, record.thumb, `thumb:${id}`),
         decryptRecordName(record),
         decryptRecordMeta(record),
       ]);
+      const type = meta.type || record.photo?.type || photoBlob.type || "application/octet-stream";
       const [photo, thumb, encryptedName, encryptedMeta] = await Promise.all([
         encryptBlob(newKey, photoBlob, `photo:${id}`),
         encryptBlob(newKey, thumbBlob, `thumb:${id}`),
         encryptText(newKey, name, `name:${id}`),
-        encryptText(newKey, JSON.stringify(meta), `meta:${id}`),
+        encryptText(newKey, JSON.stringify({ ...normalizePhotoMeta(meta), added: meta.added || record.added || Date.now(), size: meta.size || photoBlob.size, type }), `meta:${id}`),
       ]);
-      await putVaultRecord({ id, added: record.added || meta.added || Date.now(), version: 2, encrypted: true, photo, thumb, name: encryptedName, meta: encryptedMeta });
+      return { id, version: 2, encrypted: true, photo: stripEncryptedPayload(photo), thumb: stripEncryptedPayload(thumb), name: encryptedName, meta: encryptedMeta };
+    });
+    await idbPut("kv", { k: "metaMigratedV2", at: Date.now() }).catch(() => {});
+    $("pin-change-current").value = "";
+    $("pin-change-new").value = "";
+    $("pin-change-repeat").value = "";
+    closeModal("pin-change-modal", { force: true });
+    if (wasUnlocked && vault.unlocked) {
+      vault.key = newKey;
+      vault.lastActive = Date.now();
+      invalidateVaultCache();
+      await renderVaultGrid();
+      toast("Vault PIN changed and photos re-encrypted", "success");
+    } else {
+      // Locked while re-encrypting: do not resurrect the unlocked state.
+      lockVault("Vault PIN changed. Unlock with the new PIN.");
     }
   } catch (error) {
     console.error(error);
-    toast("PIN change stopped. If it stopped during re-encryption, restore your encrypted backup or keep both PINs and contact support before adding photos.", "error");
-    return;
+    fail("PIN change stopped before finishing. The journal keeps the vault consistent: unlock with the old PIN, or relaunch the app to finish recovery, then try again.");
+  } finally {
+    setBusy(button, false);
   }
-  const updatedPin = { k: "pin", salt, encSalt, hash: await hashPin(next, salt), verifierIterations: VAULT_KDF_ITERATIONS, version: 2, failedAttempts: 0, lockedUntil: 0 };
-  await idbPut("kv", updatedPin);
-  vault.key = newKey; vault.lastActive = Date.now();
-  await renderVaultGrid(); toast("Vault PIN changed and photos re-encrypted", "success");
 }
 async function exportVaultBackup() {
   if (!vault.unlocked) return;
@@ -2413,7 +2828,7 @@ async function exportVaultBackup() {
   for (const id of ids) {
     const record = await idbGet("photos", id);
     if (!record?.encrypted) continue;
-    const serialized = { id: record.id, added: record.added, version: 2, encrypted: true, photo: serializeEncryptedPayload(record.photo), thumb: serializeEncryptedPayload(record.thumb), name: serializeEncryptedPayload(record.name), meta: record.meta ? serializeEncryptedPayload(record.meta) : null };
+    const serialized = { id: record.id, version: 2, encrypted: true, photo: serializeEncryptedPayload(record.photo), thumb: serializeEncryptedPayload(record.thumb), name: serializeEncryptedPayload(record.name), meta: record.meta ? serializeEncryptedPayload(record.meta) : null };
     parts.push((first ? "" : ",") + JSON.stringify(serialized));
     first = false;
   }
@@ -2422,25 +2837,32 @@ async function exportVaultBackup() {
   toast("Encrypted vault backup exported", "success");
 }
 async function restoreVaultBackup(file) {
+  assertVaultIdle();
   if (file.size > 512 * 1024 * 1024) throw new Error("Backup file is larger than 512 MB and was not restored.");
   const backup = validateVaultBackup(JSON.parse(await file.text()));
-  // Decode every payload before mutating anything, so a hostile or corrupt
-  // backup cannot leave a half-replaced vault.
-  const records = backup.records.map((record) => ({
-    id: record.id,
-    added: Number(record.added) || Date.now(),
-    version: 2,
-    encrypted: true,
-    photo: deserializeEncryptedPayload(record.photo),
-    thumb: deserializeEncryptedPayload(record.thumb),
-    name: deserializeEncryptedPayload(record.name),
-    meta: record.meta ? deserializeEncryptedPayload(record.meta) : null,
-  }));
   const existing = await idbGet("kv", "pin");
-  if (existing && !confirm("Replace the current vault PIN material and encrypted records with this backup? Export the current vault first if needed.")) return;
-  for (const id of await idbGetAllKeys("photos")) await deleteVaultRecord(id);
-  for (const record of records) await putVaultRecord(record);
-  await idbPut("kv", { k: "pin", salt: backup.pin.salt, encSalt: backup.pin.encSalt, hash: backup.pin.hash, verifierIterations: Number(backup.pin.verifierIterations) || 150000, version: 2, failedAttempts: 0, lockedUntil: 0 });
+  const when = backup.exportedAt ? ` exported ${new Date(backup.exportedAt).toLocaleString()}` : "";
+  if (existing && !confirm(`Replace the current vault with this backup${when} (${backup.records.length} encrypted photo(s))? The replacement is journaled and crash-safe. Export the current vault first if needed.`)) return;
+  const byId = new Map(backup.records.map((record) => [record.id, record]));
+  const pinRecord = { k: "pin", salt: backup.pin.salt, encSalt: backup.pin.encSalt, hash: backup.pin.hash, verifierIterations: Number(backup.pin.verifierIterations) || 150000, version: 2, failedAttempts: 0, lockedUntil: 0 };
+  // Decode and stage one record at a time. Until the journal flips to
+  // "ready" the live vault is untouched; after that, recovery always
+  // finishes the replacement, so a crash cannot half-replace the vault.
+  await replaceVaultJournaled("restore", [...byId.keys()], pinRecord, async (id) => {
+    const record = byId.get(id);
+    return {
+      id,
+      version: 2,
+      encrypted: true,
+      photo: deserializeEncryptedPayload(record.photo),
+      thumb: deserializeEncryptedPayload(record.thumb),
+      name: deserializeEncryptedPayload(record.name),
+      meta: record.meta ? deserializeEncryptedPayload(record.meta) : null,
+    };
+  });
+  // Restored legacy backups may carry plaintext type/size again; allow the
+  // metadata migration to strip them on next unlock.
+  await idbDelete("kv", "metaMigratedV2").catch(() => {});
   lockVault("Backup restored. Unlock with the backup PIN.");
   toast("Encrypted vault backup restored", "success");
 }
@@ -2658,6 +3080,7 @@ function bindNativeBackButton() {
 
 async function init() {
   bindNavigationEvents();
+  bindTextEntryEvents();
   bindLibraryEvents();
   buildStudioUI();
   bindStudioEvents();
@@ -2672,6 +3095,7 @@ async function init() {
   $("library-sort").value = localStorage.getItem("ag-sort") || "newest";
   renderLibrary().catch((error) => console.error(error));
 
+  await recoverVaultJournal().catch((error) => console.error("Vault journal recovery deferred", error));
   const pinRec = await idbGet("kv", "pin").catch(() => null);
   if (pinRec) {
     $("vault-setup").hidden = true;
@@ -2729,6 +3153,10 @@ if (typeof module !== "undefined" && module.exports) {
     mapLimit,
     imageDimensionsFromHeader,
     vaultIndexEntry,
+    stripEncryptedPayload,
+    vaultJournalAction,
+    libraryIndexEntry,
+    redactionPlan,
     validateLicenseKey,
     licenseKeyChecksum,
     PRO_FEATURES,

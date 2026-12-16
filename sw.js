@@ -2,7 +2,7 @@
    Network-first keeps installed PWAs current; the cache is an offline fallback.
    Only successful same-origin GET responses are cached. */
 
-const CACHE = "arjogallery-v5";
+const CACHE = "arjogallery-v6";
 const CORE_ASSETS = ["./", "index.html", "style.css", "app.js", "guide.js", "manifest.json"];
 const OPTIONAL_ASSETS = ["icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png", "favicon.ico", "icon.svg"];
 
@@ -10,7 +10,11 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then(async (cache) => { await cache.addAll(CORE_ASSETS); await Promise.allSettled(OPTIONAL_ASSETS.map((asset) => cache.add(asset))); })
+      .then(async (cache) => {
+        // Per-asset tolerance: one missing file in a text-only snapshot
+        // (binary icons, or a renamed asset) must not kill offline install.
+        await Promise.allSettled([...CORE_ASSETS, ...OPTIONAL_ASSETS].map((asset) => cache.add(asset)));
+      })
       .then(() => self.skipWaiting())
   );
 });

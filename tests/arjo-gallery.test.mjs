@@ -282,7 +282,7 @@ test("license and documentation tell the truth", () => {
 });
 
 test("service worker is network-first, caches only successful same-origin GETs, and falls back offline", async () => {
-  assert.match(sw, /arjogallery-v5/);
+  assert.match(sw, /arjogallery-v6/);
   assert.match(sw, /response\.ok/);
   assert.match(sw, /url\.origin !== self\.location\.origin/);
 
@@ -291,6 +291,7 @@ test("service worker is network-first, caches only successful same-origin GETs, 
   const cache = {
     puts: [],
     async addAll() {},
+    async add() {},
     async put(request, response) { this.puts.push([request.url, response.body]); },
   };
   const context = {
@@ -300,7 +301,7 @@ test("service worker is network-first, caches only successful same-origin GETs, 
     fetch: async () => { throw new Error("offline"); },
     caches: {
       async open() { return cache; },
-      async keys() { return ["arjogallery-v1", "arjogallery-v5"]; },
+      async keys() { return ["arjogallery-v1", "arjogallery-v6"]; },
       async delete() { return true; },
       async match(request) { return request === "./" || request.url?.endsWith("/app.js") ? cachedResponse : undefined; },
     },
@@ -384,7 +385,7 @@ test("vault grid reads the index store, never all photo ciphertext", () => {
   assert.match(js, /idbGet\("vaultThumbs", photo\.id\)/);
   assert.match(js, /createObjectStore\("vaultIndex"/);
   assert.match(js, /createObjectStore\("vaultThumbs"/);
-  assert.match(js, /DB_VERSION = 3/);
+  assert.match(js, /DB_VERSION = 4/);
   assert.match(js, /ensureVaultIndex/);
   const entry = app.vaultIndexEntry({
     id: "x1", added: 5, name: { iv: 1 }, meta: { iv: 2 },
@@ -394,7 +395,9 @@ test("vault grid reads the index store, never all photo ciphertext", () => {
   assert.equal("photo" in entry, false);
   assert.equal("thumb" in entry, false);
   assert.equal(JSON.stringify(entry).includes("SECRET"), false);
-  assert.equal(entry.size, 99);
+  assert.equal("size" in entry, false);
+  assert.equal("type" in entry, false);
+  assert.equal("added" in entry, false);
 });
 
 test("bounded parallel map preserves order and caps concurrency", async () => {
@@ -431,7 +434,7 @@ test("hostile vault backups are rejected before any mutation", () => {
   assert.throws(() => app.validateVaultBackup({ ...base, records: [{ id: "a", photo: payload, thumb: payload, name: payload }, { id: "a", photo: payload, thumb: payload, name: payload }] }), /duplicate/);
   assert.throws(() => app.validateVaultBackup({ ...base, records: [{ id: "a", photo: { iv: "<script>", ciphertext: "AAAA" }, thumb: payload, name: payload }] }), /incomplete/);
   assert.throws(() => app.validateVaultBackup({ ...base, records: [{ id: "x".repeat(200), photo: payload, thumb: payload, name: payload }] }), /incomplete/);
-  assert.match(js, /Decode every payload before mutating/);
+  assert.match(js, /Decode and stage one record at a time/);
 });
 
 test("lock clears decrypted vault state and stale renders cannot repaint", () => {
@@ -442,12 +445,13 @@ test("lock clears decrypted vault state and stale renders cannot repaint", () =>
 });
 
 test("PIN change, backup, and restore stream one record at a time", () => {
-  assert.match(js, /Phase 1: verify every record decrypts/);
+  assert.match(js, /Verify every record decrypts with the current key before staging/);
   assert.match(js, /idbGetAllKeys\("photos"\)/);
   assert.doesNotMatch(js, /rewritten\.push/);
   assert.doesNotMatch(js, /added: 0, photo/);
   assert.match(js, /new Blob\(parts/);
-  assert.match(js, /deleteVaultRecord\(id\)/);
+  assert.match(js, /replaceVaultJournaled\("restore"/);
+  assert.match(js, /replaceVaultJournaled\("pin-change"/);
 });
 
 test("async handlers capture their button before awaiting (currentTarget dies after dispatch)", () => {
@@ -498,8 +502,11 @@ test("grid rendering is batched, cached, and entrance motion is capped", () => {
   assert.match(css, /\.vault-cell\.cell-enter \{ animation: panel-in/);
   assert.match(js, /CELL_ENTER_LIMIT = 24/);
   assert.match(js, /markCellEnter\(button, index\)/);
-  // Off-screen cells skip rendering work.
-  assert.match(css, /\.vault-grid > li \{ content-visibility: auto;/);
+  // Cells own a square aspect ratio; content-visibility row sizing caused
+  // tall-strip cells, so it is explicitly disabled for grid items.
+  assert.match(css, /\.vault-cell \{ display: block; aspect-ratio: 1 \/ 1;/);
+  assert.match(css, /\.vault-cell img \{ width: 100%; height: 100%;/);
+  assert.match(css, /content-visibility: visible/);
   // Both grids build off-DOM and swap once instead of appending cell by cell.
   assert.equal((js.match(/createDocumentFragment/g) || []).length, 2);
   assert.match(js, /grid\.replaceChildren\(fragment\)/);
@@ -529,6 +536,7 @@ test("studio preview renders at display resolution without per-frame encodes", (
   assert.match(js, /canvas\.width !== work\.width/);
   // Pending frames/timers are cancelled when the photo closes.
   assert.match(js, /function cancelStudioWork/);
+  assert.match(js, /function clearStudioPhoto/);
   assert.match(js, /cancelStudioWork\(\);\n  studio\.bitmap/);
 });
 
@@ -542,4 +550,89 @@ test("reduced motion disables animation and transform states completely", () => 
   assert.match(css, /@media \(hover: hover\)/);
   // Transitions never animate paint-heavy box-shadow.
   assert.doesNotMatch(css, /transition:[^;]*box-shadow/);
+});
+
+test("vault journal recovery: staging rolls back, ready commits, malformed rolls back", () => {
+  assert.equal(app.vaultJournalAction(null), "none");
+  assert.equal(app.vaultJournalAction({ state: "staging", ids: ["a"] }), "rollback");
+  assert.equal(app.vaultJournalAction({ state: "ready", ids: ["a"], pin: { k: "pin" } }), "commit");
+  assert.equal(app.vaultJournalAction({ state: "ready", ids: "nope" }), "rollback");
+  assert.equal(app.vaultJournalAction({ state: "bogus" }), "rollback");
+  // Journal machinery: staging store, ready flip, PIN swap with journal clear.
+  assert.match(js, /createObjectStore\("vaultStaging"/);
+  assert.match(js, /state: "ready"/);
+  assert.match(js, /recoverVaultJournal\(\)/);
+  assert.match(js, /\{ store: "kv", delete: VAULT_JOURNAL_KEY \}/);
+});
+
+test("no prompt() anywhere; PIN change uses secure password fields", () => {
+  assert.doesNotMatch(js, /\bprompt\(/);
+  assert.match(html, /id="pin-change-modal"/);
+  assert.match(html, /type="password" id="pin-change-current"/);
+  assert.match(html, /type="password" id="pin-change-new"/);
+  assert.match(html, /type="password" id="pin-change-repeat"/);
+  assert.match(html, /id="text-entry-modal"/);
+});
+
+test("vault records store no plaintext date, size, or type", () => {
+  assert.deepEqual(app.stripEncryptedPayload({ iv: 1, ciphertext: 2, type: "image/png", size: 9 }), { iv: 1, ciphertext: 2 });
+  assert.doesNotMatch(js, /added: Date\.now\(\),\n    version: 2,\n    encrypted: true,\n    photo,/);
+  assert.match(js, /migrateVaultMetadata/);
+  assert.match(js, /metaMigratedV2/);
+});
+
+test("library listing uses index and page thumbnails, never all blobs", () => {
+  assert.match(js, /createObjectStore\("libraryIndex"/);
+  assert.match(js, /createObjectStore\("libraryThumbs"/);
+  assert.match(js, /idbGetAll\("libraryIndex"\)/);
+  assert.doesNotMatch(js, /idbGetAll\("library"\)/);
+  const entry = app.libraryIndexEntry({ id: "l1", name: "x", added: 1, size: 5, type: "image/png", width: 10, height: 10, blob: new Blob(["secret"]), thumb: new Blob(["t"]) });
+  assert.equal("blob" in entry, false);
+  assert.equal("thumb" in entry, false);
+  assert.match(js, /LIBRARY_THUMB_CACHE_LIMIT = 300/);
+  assert.match(js, /libraryThumbUrl\(photo\.id/);
+});
+
+test("locking clears decrypted Studio work and unsaved edits ask first", () => {
+  assert.match(js, /studio\.fromVault && studio\.bitmap\) clearStudioPhoto/);
+  assert.match(js, /function studioIsDirty/);
+  assert.match(js, /unsaved Studio edits\. Go back and discard/);
+  assert.match(js, /Vault locks in under a minute/);
+  assert.match(js, /fromVault = options\.fromVault === true/);
+});
+
+test("redaction pixelates first so privacy does not depend on ctx.filter", () => {
+  const plan = app.redactionPlan(1200, 900, { x: 0.25, y: 0.25, w: 0.5, h: 0.5 });
+  assert.equal(plan.x, 300);
+  assert.equal(plan.bw, 600);
+  assert.ok(plan.block >= 10);
+  assert.ok(plan.smallW <= plan.bw / 10, "pixel blocks destroy detail");
+  assert.match(js, /imageSmoothingEnabled = false/);
+  assert.match(js, /canvasFilterSupported/);
+  assert.match(js, /Snapshot the region first/);
+});
+
+test("narrow screens, large fonts, and guide/toast overlap are handled", () => {
+  assert.match(css, /grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/);
+  assert.match(css, /\.toast \{ bottom: 76px;/);
+  assert.match(css, /@media \(max-width: 23.75rem\)/);
+  assert.match(css, /overflow-wrap: anywhere/);
+  assert.match(css, /font-size: 0\.8125rem/); // rem typography scales with user font settings
+  assert.doesNotMatch(css, /font-size: [0-9.]+px/);
+  assert.match(guideJs, /renderGuide\(body,guideText\)/);
+  assert.doesNotMatch(guideJs, /body\.textContent=guideText/);
+});
+
+test("android staging ships guide and service worker with branded adaptive icon", () => {
+  assert.match(workflow, /cp index\.html style\.css app\.js guide\.js sw\.js/);
+  assert.match(workflow, /ic_launcher_background/);
+  assert.match(workflow, /#0B0B0F/);
+});
+
+test("stress: journal action and redaction plan stay bounded on hostile input", () => {
+  for (let i = 0; i < 2000; i++) {
+    assert.equal(app.vaultJournalAction({ state: "ready", ids: [], pin: {} }), "commit");
+    const plan = app.redactionPlan(4000, 3000, { x: 0.9, y: 0.9, w: 0.5, h: 0.5 });
+    assert.ok(plan.x + plan.bw <= 4000 && plan.y + plan.bh <= 3000);
+  }
 });

@@ -16,10 +16,10 @@ ARJO Gallery is an offline photo library, photo studio, privacy tool, and encryp
 - Open or replace a photo. Apply Original or one of 15 presets, then fine-tune brightness, contrast, saturation, warmth, fade, vignette, and grain.
 - Rotate, flip, straighten, choose a crop ratio, and position the crop with Crop X/Y.
 - Add an optional caption and choose its position and size.
-- Use **Blur area** and drag across faces, license plates, documents, addresses, or other private details. Clear blur areas if needed.
+- Use **Blur area** and drag across faces, license plates, documents, addresses, or other private details. Blur areas are pixelated first and blurred second, so private detail is destroyed even on browsers without canvas filter support. Clear blur areas if needed.
 - Undo and Redo cover presets, adjustments, framing, caption, and blur areas. Hold Compare to see the unedited framing.
 - Save the edited result to Library, share a metadata-clean copy, copy it into Vault, or export JPEG, PNG, or WebP. Choose a maximum export size and filename. Large exports are capped at 4096 px for device safety.
-- Back and Close return from the editor. Browser/Android back and Escape are supported where the platform allows them.
+- Back and Close return from the editor and ask before discarding unsaved edits. Browser/Android back and Escape are supported where the platform allows them.
 
 ## Privacy and metadata
 
@@ -30,11 +30,11 @@ ARJO Gallery is an offline photo library, photo studio, privacy tool, and encryp
 
 ## Private Vault
 
-- Create a 6–12 digit PIN. Use the longest practical PIN. Change PIN re-encrypts every Vault record. The PIN is never stored; it derives the AES-GCM key with PBKDF2.
+- Create a 6–12 digit PIN. Use the longest practical PIN. Change PIN (in a secure password dialog, never a plain text prompt) re-encrypts every Vault record through a crash-safe journal: if the app closes or crashes midway, the next launch either rolls back to the old PIN or finishes with the new PIN — the vault is never left half-converted. The PIN is never stored; it derives the AES-GCM key with PBKDF2.
 - Vault photos, thumbnails, names, favorites, albums, and tags are encrypted at rest. A fresh IV is used for each encrypted field.
-- Search and sort decrypted names/albums only while unlocked. Locking or backgrounding clears the key, decrypted grid, viewer, and object URLs.
+- Search and sort decrypted names/albums only while unlocked. Locking or backgrounding clears the key, decrypted grid, viewer, object URLs, and any decrypted Vault photo open in Studio (with a warning before auto-lock if Studio edits are unsaved).
 - Repeated wrong PIN attempts are throttled. If the PIN is forgotten, encrypted photos cannot be recovered.
-- **Encrypted backup** exports encrypted records and PIN derivation material. Anyone with that file can attempt PINs offline, so store it securely. Restore replaces the current vault after confirmation; unlock with the backup PIN afterward. A backup file is roughly one third larger than the encrypted photos it contains; very large vaults need enough free space for the download and for restore.
+- **Encrypted backup** exports encrypted records and PIN derivation material. Anyone with that file can attempt PINs offline, so store it securely. Restore replaces the current vault after confirmation through the same crash-safe journal, so an interrupted restore cannot half-replace the vault; unlock with the backup PIN afterward. A backup file is roughly one third larger than the encrypted photos it contains; very large vaults need enough free space for the download and for restore.
 - **Export clean** downloads a re-encoded copy without ordinary embedded metadata. **Export original** (in the photo viewer) downloads the exact stored file after a warning — it may contain GPS and device metadata, so share it only deliberately.
 - The vault locks automatically after the inactivity time in Settings, and immediately when the app goes to the background. Locking clears the key, decrypted names, grid, viewer, and search text.
 - Large vaults stay responsive: the grid reads a small encrypted index and decrypts only the visible page of thumbnails. Changing the PIN verifies every photo first, then re-encrypts one photo at a time; keep the tab open and export an encrypted backup first for large vaults.
@@ -77,9 +77,9 @@ A.R.J
 ## Verified limitations
 
 - Service-worker installation no longer fails if optional binary icons are absent from a text-only repository snapshot; core text assets are required and icons are cached opportunistically. Proper PNG/ICO files should still be uploaded for install prompts and launchers.
-- Vault storage uses separate IndexedDB stores: full encrypted records, a lightweight encrypted index (name/organization metadata and sizes only), and encrypted thumbnails. Grid rendering reads the index, decrypts names/metadata with bounded parallelism (8 at a time), and fetches/decrypts only the visible page of thumbnails; a photo's ciphertext is loaded only when that photo is opened, exported, or re-encrypted. Pre-v3 vaults are backfilled one record at a time on unlock, and plaintext legacy records still migrate retry-safely. Search/sort still decrypts every name/metadata entry while unlocked (small), and the Library (not encrypted) still loads its local records for organization.
+- Vault storage uses separate IndexedDB stores: full encrypted records, a lightweight encrypted index (encrypted name/organization metadata only — no plaintext dates, sizes, or types; those live inside the encrypted metadata), encrypted thumbnails, and a staging store used only by the crash-safe PIN-change/restore journal. The Library likewise lists and searches from a lightweight index and loads thumbnails per page, so large collections do not hold every original photo in memory. Grid rendering reads the index, decrypts names/metadata with bounded parallelism (8 at a time), and fetches/decrypts only the visible page of thumbnails; a photo's ciphertext is loaded only when that photo is opened, exported, or re-encrypted. Pre-v3 vaults are backfilled one record at a time on unlock, and plaintext legacy records still migrate retry-safely. Search/sort still decrypts every name/metadata entry while unlocked (small), and the Library (not encrypted) still loads its local records for organization.
 - New PINs require 6–12 digits. PIN verifier and encryption key derivation use 600,000 PBKDF2-SHA256 iterations; older verifiers upgrade after successful unlock. Local lockout counters can be tampered with by someone who can edit the device database, so they are a delay, not a security boundary.
-- Vault added dates move into encrypted metadata for new/changed records; ciphertext sizes and record counts remain visible to someone with database access.
+- Vault added dates, sizes, and types live inside encrypted metadata; older records are migrated and stripped of plaintext fields on unlock. Ciphertext sizes and record counts remain visible to someone with database access.
 - Images over 100 MB or 80 megapixels are rejected before Studio/Library/Vault processing to reduce memory failure. Browser decoders may still use substantial memory below those limits.
 - Android MediaStore saving, native share targets, FLAG_SECURE screenshots/recents protection, generated permissions, and release signing require native project/device verification and owner signing material. The web app cannot honestly claim those protections.
 

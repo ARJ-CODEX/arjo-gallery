@@ -44,7 +44,10 @@ See the complete guide in `GUIDE.md` or select **Guide** inside the app. Researc
 - Vault records use a fresh random 12-byte AES-GCM IV for every encrypted photo, thumbnail, and name. Record IDs are authenticated as additional data.
 - The PIN is not stored. A salted PBKDF2 verifier checks the PIN, while a separate salt derives the vault encryption key. Repeated wrong PIN attempts are throttled.
 - Older plaintext vault records are migrated after a successful unlock. The encryption salt is persisted before migration, and a record that fails migration is left untouched so a later unlock can retry.
-- Locking clears the in-memory key, decrypted vault index, vault grid, viewer image, search text, and object URLs. The vault also locks when the app goes to the background and after the configured inactivity period.
+- Locking clears the in-memory key, decrypted vault index, vault grid, viewer image, search text, object URLs, and any decrypted Vault photo open in Studio. Auto-lock warns first when Studio edits are unsaved, and manual lock asks before discarding them.
+- PIN change and backup restore run through a crash-safe journal (database v4 staging store): an interrupted change rolls back to the old PIN or finishes with the new PIN on next launch, never a half-converted vault. PIN entry uses secure password dialogs, never plain text prompts.
+- Vault dates, sizes, and types live inside encrypted metadata; stored records and the index carry no plaintext date/size/type, and legacy records are migrated and stripped on unlock. The Library lists/searches from a lightweight index and loads thumbnails per page, so large collections do not hold every original in memory.
+- Privacy blur areas are pixelated first and blurred second, so private detail is destroyed even on browsers without canvas filter support. The vault also locks when the app goes to the background and after the configured inactivity period.
 - A short numeric PIN has limited entropy. Encryption protects stored vault data, but it cannot protect photos while the vault is unlocked or against malicious code already running in the app origin. Use a longer PIN where possible.
 - If the PIN is forgotten, encrypted vault photos cannot be recovered.
 

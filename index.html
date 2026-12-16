@@ -370,6 +370,52 @@
     </div>
   </div>
 
+  <!-- ======= Change PIN (secure password fields, never prompt()) ======= -->
+  <div class="modal-overlay" id="pin-change-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pin-change-title">
+      <div class="modal-header">
+        <button class="btn btn-ghost btn-small back-btn" id="pin-change-back" type="button">← Back</button>
+        <h2 id="pin-change-title">Change Vault PIN</h2>
+        <button class="icon-btn" id="pin-change-close" aria-label="Close change PIN">✕</button>
+      </div>
+      <p class="hint-line">Every Vault photo is re-encrypted with the new PIN. The change is journaled: if the app is closed or crashes midway, the vault is either rolled back to the old PIN or finished with the new PIN on next launch — never left half-converted. Export an encrypted backup first for large vaults.</p>
+      <div class="settings-grid">
+        <label>Current PIN
+          <input type="password" id="pin-change-current" inputmode="numeric" maxlength="12" autocomplete="current-password" data-autofocus />
+        </label>
+        <label>New PIN (6–12 digits)
+          <input type="password" id="pin-change-new" inputmode="numeric" maxlength="12" autocomplete="new-password" />
+        </label>
+        <label>Repeat new PIN
+          <input type="password" id="pin-change-repeat" inputmode="numeric" maxlength="12" autocomplete="new-password" />
+        </label>
+      </div>
+      <p class="insight" id="pin-change-msg" role="status"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-small" id="pin-change-cancel" type="button">Cancel</button>
+        <button class="btn btn-primary btn-small" id="pin-change-submit" type="button">Re-encrypt with new PIN</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======= Generic text entry (album names) ======= -->
+  <div class="modal-overlay" id="text-entry-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="text-entry-title">
+      <div class="modal-header">
+        <button class="btn btn-ghost btn-small back-btn" id="text-entry-back" type="button">← Back</button>
+        <h2 id="text-entry-title">Album name</h2>
+        <button class="icon-btn" id="text-entry-close" aria-label="Close album name">✕</button>
+      </div>
+      <label class="text-entry-label"><span id="text-entry-label">Album name</span>
+        <input type="text" id="text-entry-input" maxlength="60" autocomplete="off" data-autofocus />
+      </label>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-small" id="text-entry-cancel" type="button">Cancel</button>
+        <button class="btn btn-primary btn-small" id="text-entry-submit" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="app.js"></script>
