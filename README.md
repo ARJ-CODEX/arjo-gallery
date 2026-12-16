@@ -2,10 +2,17 @@
 
 ![App icon](icon.svg)
 
-  <img src="icon.png" width="140" alt="ARJO Gallery icon — glossy red and shiny gold aperture on glossy black" />
+  <img src="icon-512.png" width="140" alt="ARJO Gallery icon — glossy red and shiny gold aperture on glossy black" />
 </p>
 
 # 📷 ARJO Gallery
+
+## Complete local gallery
+
+ARJO Gallery now includes an offline Library with multi-photo/camera import, drag-and-drop, search, albums, favorites, archive, trash, sorting, selection, and batch clean export/share/Vault copy. Studio adds Undo/Redo, straighten, crop positioning, captions, privacy blur areas, WebP, export sizing, Save to Library, and Share clean copy. Vault encrypts photos, thumbnails, names, favorites, albums, and tags; it supports search/sort/filter, viewer navigation, and explicit encrypted backup/restore. Privacy inspects multiple files and detects common JPEG/PNG/WebP/HEIC metadata containers before re-encoded clean exports.
+
+See the complete guide in `GUIDE.md` or select **Guide** inside the app. Research and platform limits are recorded in `docs/RESEARCH.md`.
+
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-A.R.J%20Proprietary-D90429.svg" alt="License: A.R.J Proprietary" />
@@ -100,7 +107,7 @@ arjo-gallery/
 ├── app.js                  # Studio, encrypted vault, EXIF inspector
 ├── manifest.json           # PWA manifest
 ├── sw.js                   # Network-first offline service worker
-├── icon.png                # Brand icon
+├── icon-512.png                # Brand icon
 ├── tests/                  # Node regression tests
 ├── docs/LESSONS_LEARNED.md # Reusable audit and engineering lessons
 ├── CHANGELOG.md            # Release history
@@ -128,3 +135,12 @@ Released under the **[A.R.J Proprietary License](LICENSE)**. No use, copying, mo
 The application icon is transparent outside its brand frame, with glossy black only inside the frame.
 
 **Topics:** `photo-editor`, `private-vault`, `metadata-cleaner`, `privacy`, `offline`, `android`, `pwa`
+## Verified limitations
+
+- Service-worker installation no longer fails if optional binary icons are absent from a text-only repository snapshot; core text assets are required and icons are cached opportunistically. Proper PNG/ICO files should still be uploaded for install prompts and launchers.
+- Vault grid rendering is paginated and page thumbnails decrypt in parallel, but search/sort currently decrypts names and organization metadata for the collection and IndexedDB records still contain photo ciphertext beside thumbnail ciphertext. A separate thumbnail/index store is a future migration, not claimed as done.
+- New PINs require 6–12 digits. PIN verifier and encryption key derivation use 600,000 PBKDF2-SHA256 iterations; older verifiers upgrade after successful unlock. Local lockout counters can be tampered with by someone who can edit the device database, so they are a delay, not a security boundary.
+- Vault added dates move into encrypted metadata for new/changed records; ciphertext sizes and record counts remain visible to someone with database access.
+- Images over 100 MB or 80 megapixels are rejected before Studio/Library/Vault processing to reduce memory failure. Browser decoders may still use substantial memory below those limits.
+- Android MediaStore saving, native share targets, FLAG_SECURE screenshots/recents protection, generated permissions, and release signing require native project/device verification and owner signing material. The web app cannot honestly claim those protections.
+

@@ -53,3 +53,11 @@ Reusable engineering lessons from the ARJO Gallery audit and upgrade. Apply thes
 - Keep the complete guide both in GitHub (`GUIDE.md`) and inside the app.
 - Give each app a distinct menu/animation character when needed so apps do not feel repetitive.
 - Record approved rules and lessons learned, then reuse them in later apps.
+## Complete gallery completion
+
+- A photo studio plus vault is not a complete gallery; organization, batch work, archive/trash, and viewer navigation are core workflows.
+- Organization metadata can reveal private context, so Vault favorites/albums/tags are encrypted with the same key boundary as names and thumbnails.
+- Embedded base64 PNG-in-SVG is only a GitHub text fallback; manifests and HTML must still declare the real PNG/ICO files accurately.
+- Inline guide styles violate a strict CSP. Guide styling belongs in the app stylesheet and the service worker must cache `guide.js`.
+- Encrypted backups need explicit offline-guessing warnings and hostile-structure validation before restore.
+

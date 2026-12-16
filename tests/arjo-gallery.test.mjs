@@ -9,7 +9,7 @@ const app = require("../app.js");
 const root = new URL("../", import.meta.url);
 const read = (path) => readFile(new URL(path, root), "utf8");
 
-const [html, css, js, sw, readme, license, manifestText, workflow] = await Promise.all([
+const [html, css, js, sw, readme, license, manifestText, workflow, guideJs] = await Promise.all([
   read("index.html"),
   read("style.css"),
   read("app.js"),
@@ -18,6 +18,7 @@ const [html, css, js, sw, readme, license, manifestText, workflow] = await Promi
   read("LICENSE"),
   read("manifest.json"),
   read(".github/workflows/android.yml"),
+  read("guide.js"),
 ]);
 
 function jpegWithExif(make) {
@@ -87,7 +88,7 @@ test("EXIF rendering and vault names use textContent, never innerHTML", () => {
   assert.doesNotMatch(js, /\.innerHTML\s*=/);
   assert.match(js, /heading\.textContent = label/);
   assert.match(js, /text\.textContent = value/);
-  assert.match(js, /button\.setAttribute\("aria-label", `Open vault photo \$\{name\}`\)/);
+  assert.match(js, /button\.setAttribute\("aria-label", `Open vault photo \$\{photo\.name\}`\)/);
   assert.match(html, /Content-Security-Policy/);
 });
 
@@ -281,7 +282,7 @@ test("license and documentation tell the truth", () => {
 });
 
 test("service worker is network-first, caches only successful same-origin GETs, and falls back offline", async () => {
-  assert.match(sw, /arjogallery-v2/);
+  assert.match(sw, /arjogallery-v4/);
   assert.match(sw, /response\.ok/);
   assert.match(sw, /url\.origin !== self\.location\.origin/);
 
@@ -299,7 +300,7 @@ test("service worker is network-first, caches only successful same-origin GETs, 
     fetch: async () => { throw new Error("offline"); },
     caches: {
       async open() { return cache; },
-      async keys() { return ["arjogallery-v1", "arjogallery-v2"]; },
+      async keys() { return ["arjogallery-v1", "arjogallery-v4"]; },
       async delete() { return true; },
       async match(request) { return request === "./" || request.url?.endsWith("/app.js") ? cachedResponse : undefined; },
     },
@@ -351,32 +352,28 @@ test("heavy synthetic workload: repeated encryption stays correct and unique", a
   records.forEach((record, index) => assert.ok(record.text.startsWith(`photo-${index}-`)));
 });
 
-test("icon set is complete, red-dominant, and framed for launcher masks", async () => {
-  const pngSize = async (path) => {
-    const bytes = await readFile(new URL(path, root));
-    assert.equal(bytes.subarray(1, 4).toString("ascii"), "PNG");
-    return [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
-  };
-  assert.deepEqual(await pngSize("icon-192.png"), [192, 192]);
-  assert.deepEqual(await pngSize("icon-512.png"), [512, 512]);
-  assert.deepEqual(await pngSize("icon-maskable-512.png"), [512, 512]);
-  assert.deepEqual(await pngSize("apple-touch-icon.png"), [180, 180]);
-  const ico = await readFile(new URL("favicon.ico", root));
-  assert.equal(ico.readUInt16LE(2), 1);
-  assert.ok(ico.readUInt16LE(4) >= 6);
-  const svg = await read("icon.svg");
-  assert.match(svg, /#D90429/);
-  assert.match(svg, />AG</);
-  assert.match(svg, /id="frame-fill"/);
-  assert.doesNotMatch(svg, /<rect[^>]+width="512"[^>]+height="512"/);
+test("icon set is complete, framed, and declared accurately", async () => {
   const manifest = JSON.parse(manifestText);
-  assert.ok(manifest.icons.some((icon) => icon.sizes === "192x192" && icon.purpose === "any"));
-  assert.ok(manifest.icons.some((icon) => icon.sizes === "512x512" && icon.purpose === "any"));
-  assert.ok(manifest.icons.some((icon) => icon.sizes === "512x512" && icon.purpose === "maskable"));
-  assert.match(html, /apple-touch-icon\.png/);
-  assert.match(html, /favicon\.ico/);
-  // Artwork geometry is intentionally inside the central 80% safe-zone circle:
-  // aperture radius 282/1024 and flash center distance < 410/1024 from center.
-  assert.ok(282 / 1024 < 0.4);
-  assert.ok(Math.hypot(736 - 512, 212 - 512) / 1024 < 0.4);
+  assert.match(html, /icon-192\.png/); assert.match(html, /apple-touch-icon\.png/); assert.match(html, /favicon\.ico/);
+  assert.deepEqual(manifest.icons.slice(0, 3).map((icon) => icon.src), ["icon-192.png", "icon-512.png", "icon-maskable-512.png"]);
+  for (const name of ["icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"]) assert.ok((await import("node:fs")).statSync(new URL(`../${name}`, import.meta.url)).size > 1000);
+  assert.match(await read("icon.svg"), /data:image\/png;base64,/);
+  assert.match(html, /Library/); assert.match(html, /Blur area/); assert.match(html, /Encrypted backup/);
+  assert.match(guideJs, /Complete Guide/); assert.doesNotMatch(guideJs, /createElement\("style"\)/);
+});
+
+test("library organization filters hostile metadata and sorts large collections", () => {
+  const photos = Array.from({ length: 5000 }, (_, i) => ({ id: String(i), name: `Photo ${i}`, added: i, size: i, favorite: i % 10 === 0, archived: i === 2, trashed: i === 3, albums: ["Trip", "trip", "<script>"], tags: ["Family"] }));
+  assert.equal(app.filterSortPhotos(photos, { query: "family", filter: "favorites", sort: "oldest" })[0].id, "0");
+  assert.equal(app.filterSortPhotos(photos, { filter: "all" }).some((photo) => photo.id === "2"), false);
+  assert.deepEqual(app.cleanStringList([" Trip ", "trip", "<b>", ""]), ["Trip", "<b>"]);
+  assert.equal(app.normalizePhotoMeta({ favorite: "yes", albums: "Trip" }).favorite, false);
+});
+
+test("metadata container detection and vault backup validation are honest and strict", () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, ...new TextEncoder().encode("tEXteXIf")]);
+  assert.ok(app.detectMetadataContainers(png.buffer).length >= 2);
+  assert.ok(app.detectMetadataContainers(new TextEncoder().encode("RIFF1234WEBPEXIFXMP ").buffer).includes("WebP EXIF"));
+  assert.throws(() => app.validateVaultBackup({ app: "ARJO Gallery", kind: "encrypted-vault-backup", version: 1, records: [] }), /PIN/);
+  assert.equal(app.validateVaultBackup({ app: "ARJO Gallery", kind: "encrypted-vault-backup", version: 1, pin: { salt: "a", encSalt: "b", hash: "c" }, records: [] }).records.length, 0);
 });

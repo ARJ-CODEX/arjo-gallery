@@ -1,7 +1,7 @@
 {
-  "name": "ARJO Gallery — Offline Photo Studio & Private Vault",
+  "name": "ARJO Gallery \u2014 Offline Photo Studio & Private Vault",
   "short_name": "ARJO Gallery",
-  "description": "Offline photo studio with 15 creative presets plus Original, an encrypted PIN vault, and metadata-clean re-encoded exports.",
+  "description": "Offline photo library and studio with albums, favorites, encrypted PIN vault, and metadata-clean exports by A.R.J.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -10,28 +10,22 @@
   "theme_color": "#D90429",
   "icons": [
     {
-      "src": "icon.svg",
+      "src": "icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "icon.svg",
+      "src": "icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "icon.svg",
+      "src": "icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    },
-    {
-      "src": "icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
     }
   ],
   "lang": "en",

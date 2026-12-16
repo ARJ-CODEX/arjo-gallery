@@ -34,3 +34,11 @@ All notable changes to ARJO Gallery are documented here.
 - Corrected README claims about presets, themes, encryption, metadata inspection, Android signing, permissions, and native save/share limitations.
 - Added a heavy Node regression suite covering cryptography, migration, export boundaries, XSS regressions, navigation, accessibility, branding, service-worker behavior, and repeated encryption workloads.
 - Icons are transparent outside the brand frame, with glossy black only inside the frame.
+## Unreleased
+
+- Added complete offline Library organization, batch actions, archive/trash, albums, favorites, search, and sorting.
+- Added Studio Undo/Redo, straighten, crop positioning, captions, privacy blur, WebP/resize export, Save to Library, and Share clean copy.
+- Added encrypted Vault organization metadata, search/sort/filter, unified viewer navigation, and encrypted backup/restore.
+- Added multi-file metadata container inspection and batch clean exports.
+- Fixed icon declarations, offline guide caching, and CSP-safe in-app guide styling.
+

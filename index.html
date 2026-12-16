@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
-  <meta name="description" content="ARJO Gallery — an offline photo studio with 15 creative presets plus Original, an encrypted PIN vault, and metadata-clean re-encoded exports." />
+  <meta name="description" content="ARJO Gallery — offline photo library, studio, encrypted PIN vault, and metadata-clean exports by A.R.J." />
   <meta name="theme-color" content="#D90429" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -13,9 +13,10 @@
   <title>ARJO Gallery — Offline Photo Studio & Private Vault</title>
   <link rel="icon" href="icon.svg" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+  <link rel="icon" href="favicon.ico" sizes="any" />
   <link rel="manifest" href="manifest.json" />
-  <link rel="apple-touch-icon" sizes="180x180" href="icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -24,7 +25,7 @@
     <!-- ======= Header ======= -->
     <header class="header">
       <a class="brand" href="./" aria-label="ARJO Gallery home">
-        <span class="brand-icon">📷</span>
+        <img class="brand-icon" src="icon-192.png" alt="" width="44" height="44" />
         <span class="brand-name">ARJO<span class="brand-accent"> Gallery</span></span>
         <span class="brand-sub">Photo Studio</span>
       </a>
@@ -35,13 +36,58 @@
 
     <!-- ======= View tabs ======= -->
     <nav class="tabs" role="tablist" aria-label="Main menu">
-      <button class="tab-btn active" id="tab-studio" data-view="studio" role="tab" aria-selected="true" aria-controls="view-studio">🎛 Studio</button>
+      <button class="tab-btn active" id="tab-library" data-view="library" role="tab" aria-selected="true" aria-controls="view-library">▦ Library</button>
+      <button class="tab-btn" id="tab-studio" data-view="studio" role="tab" aria-selected="false" aria-controls="view-studio" tabindex="-1">🎛 Studio</button>
       <button class="tab-btn" id="tab-vault" data-view="vault" role="tab" aria-selected="false" aria-controls="view-vault" tabindex="-1">🔐 Vault</button>
       <button class="tab-btn" id="tab-exif" data-view="exif" role="tab" aria-selected="false" aria-controls="view-exif" tabindex="-1">🔍 Privacy</button>
     </nav>
 
+    <!-- ======= Library ======= -->
+    <section class="view active" id="view-library" role="tabpanel" aria-labelledby="tab-library" tabindex="0">
+      <div class="panel library-hero">
+        <div>
+          <h3 class="panel-title">Your offline library</h3>
+          <p class="hint-line">Import photos once, organize them with albums, favorites, tags, archive, and trash. Library copies stay in this app on this device; use Vault for encrypted private copies.</p>
+        </div>
+        <div class="library-hero-actions">
+          <button class="btn btn-primary" id="library-add-btn" type="button">➕ Add photos</button>
+          <button class="btn btn-ghost" id="library-camera-btn" type="button">📷 Camera</button>
+          <input type="file" id="library-file" accept="image/*" multiple hidden />
+          <input type="file" id="library-camera-file" accept="image/*" capture="environment" hidden />
+        </div>
+      </div>
+      <div class="panel library-tools" id="library-dropzone">
+        <div class="toolbar-grid">
+          <label>Search<input type="search" id="library-search" placeholder="Name, album, or tag" autocomplete="off" /></label>
+          <label>Collection<select id="library-filter"><option value="all">All photos</option><option value="favorites">Favorites</option><option value="archived">Archive</option><option value="trash">Trash</option></select></label>
+          <label>Album<select id="library-album-filter"><option value="">All albums</option></select></label>
+          <label>Sort<select id="library-sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Name A–Z</option><option value="size">Largest first</option></select></label>
+        </div>
+        <div class="toolbar-actions">
+          <button class="btn btn-ghost btn-small" id="library-select-btn" type="button" aria-pressed="false">Select</button>
+          <button class="btn btn-ghost btn-small" id="library-new-album-btn" type="button">New album</button>
+          <span class="vault-count" id="library-count">0 photos</span>
+          <span class="hint-line drop-hint">Drop image files here to import.</span>
+        </div>
+        <div class="selection-bar" id="library-selection-bar" hidden>
+          <strong id="library-selected-count">0 selected</strong>
+          <button class="btn btn-ghost btn-small" data-library-batch="favorite" type="button">★ Favorite</button>
+          <button class="btn btn-ghost btn-small" data-library-batch="album" type="button">Album</button>
+          <button class="btn btn-ghost btn-small" data-library-batch="archive" type="button">Archive</button>
+          <button class="btn btn-ghost btn-small" data-library-batch="export" type="button">Clean export</button>
+          <button class="btn btn-ghost btn-small" data-library-batch="share" type="button">Share</button>
+          <button class="btn btn-ghost btn-small" data-library-batch="vault" type="button">Move copy to Vault</button>
+          <button class="btn btn-ghost btn-small" data-library-batch="trash" type="button">Trash / restore</button>
+          <button class="btn btn-ghost btn-small danger" data-library-batch="delete" type="button">Delete forever</button>
+        </div>
+        <ul class="vault-grid library-grid" id="library-grid"></ul>
+        <p class="list-empty" id="library-empty">Your library is empty. Add photos to organize, edit, favorite, and export them offline.</p>
+        <button class="btn btn-ghost" id="library-more-btn" type="button" hidden>Show more</button>
+      </div>
+    </section>
+
     <!-- ======= Studio ======= -->
-    <section class="view active" id="view-studio" role="tabpanel" aria-labelledby="tab-studio" tabindex="0">
+    <section class="view" id="view-studio" role="tabpanel" aria-labelledby="tab-studio" tabindex="0" hidden>
       <div class="studio-empty panel" id="studio-empty">
         <h3 class="panel-title">Offline photo studio</h3>
         <ol class="steps">
@@ -65,6 +111,8 @@
           </div>
           <div class="stage-bar">
             <button class="btn btn-ghost btn-tiny" id="compare-btn" title="Hold to see original">👁 Hold to compare</button>
+            <button class="btn btn-ghost btn-tiny" id="undo-btn" type="button" disabled>↶ Undo</button>
+            <button class="btn btn-ghost btn-tiny" id="redo-btn" type="button" disabled>↷ Redo</button>
             <span class="zoom-hint" id="img-dims"></span>
             <button class="btn btn-ghost btn-tiny" id="replace-photo-btn">📂 Replace</button>
             <input type="file" id="studio-file-2" accept="image/*" hidden />
@@ -100,8 +148,30 @@
                 <option value="1:1">Square 1:1</option>
                 <option value="4:5">Portrait 4:5</option>
                 <option value="16:9">Wide 16:9</option>
+                <option value="3:2">Photo 3:2</option>
+                <option value="9:16">Story 9:16</option>
+                <option value="2:3">Portrait 2:3</option>
               </select>
             </label>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3 class="panel-title">✦ Finish & privacy tools</h3>
+          <div class="slider-grid">
+            <div class="slider-row"><label for="straighten">Straighten</label><input type="range" id="straighten" min="-15" max="15" step="0.5" value="0" /><span class="slider-val" id="straighten-val">0°</span></div>
+            <div class="slider-row"><label for="crop-x">Crop X</label><input type="range" id="crop-x" min="0" max="100" value="50" /><span class="slider-val" id="crop-x-val">50</span></div>
+            <div class="slider-row"><label for="crop-y">Crop Y</label><input type="range" id="crop-y" min="0" max="100" value="50" /><span class="slider-val" id="crop-y-val">50</span></div>
+          </div>
+          <div class="form-row">
+            <label>Caption text<input type="text" id="caption-text" maxlength="90" placeholder="Optional caption" /></label>
+            <label>Caption position<select id="caption-position"><option value="bottom">Bottom</option><option value="top">Top</option><option value="center">Center</option></select></label>
+            <label>Caption size<input type="range" id="caption-size" min="18" max="96" value="42" /></label>
+          </div>
+          <div class="editor-actions">
+            <button class="btn btn-ghost btn-small" id="redact-btn" type="button" aria-pressed="false">Blur area</button>
+            <button class="btn btn-ghost btn-small" id="redact-clear-btn" type="button">Clear blur areas</button>
+            <span class="hint-line">Turn on Blur area, then drag across faces, plates, documents, or other private details.</span>
           </div>
         </div>
 
@@ -112,17 +182,21 @@
               <select id="export-format">
                 <option value="jpeg">JPEG</option>
                 <option value="png">PNG</option>
+                <option value="webp">WebP</option>
               </select>
             </label>
             <label id="quality-label">Quality
               <input type="range" id="export-quality" min="50" max="100" value="92" />
             </label>
+            <label>Max size<select id="export-size"><option value="4096">Original up to 4096 px</option><option value="2048">2048 px</option><option value="1600">1600 px</option><option value="1080">1080 px</option><option value="720">720 px</option></select></label>
             <label class="name-label">Filename
               <input type="text" id="export-name" placeholder="arjogallery-photo" maxlength="60" />
             </label>
           </div>
           <div class="editor-actions">
             <button class="btn btn-primary" id="export-btn">⬇ Export clean photo</button>
+            <button class="btn btn-ghost" id="save-library-btn" type="button">▦ Save to Library</button>
+            <button class="btn btn-ghost" id="share-photo-btn" type="button">Share clean copy</button>
             <button class="btn btn-ghost" id="save-vault-btn">🔐 Copy into Vault</button>
           </div>
           <p class="hint-line" id="exif-note"></p>
@@ -135,18 +209,18 @@
       <!-- Locked state -->
       <div class="panel vault-gate" id="vault-gate">
         <div class="subview-bar">
-          <button class="btn btn-ghost btn-small back-btn" data-back-view="studio" type="button">← Back</button>
+          <button class="btn btn-ghost btn-small back-btn" data-back-view="library" type="button">← Back</button>
           <span class="subview-title">Encrypted vault</span>
         </div>
         <h3 class="panel-title">🔐 Private Vault</h3>
         <div id="vault-setup" hidden>
-          <p class="hint-line">Choose a PIN (4–8 digits). It never leaves this device. The PIN derives the AES-GCM key that encrypts vault photos and thumbnails; if you forget it, encrypted photos cannot be recovered.</p>
+          <p class="hint-line">Choose a PIN (6–12 digits). It never leaves this device. The PIN derives the AES-GCM key that encrypts vault photos and thumbnails; if you forget it, encrypted photos cannot be recovered.</p>
           <div class="form-row">
             <label>PIN
-              <input type="password" id="pin-new" inputmode="numeric" maxlength="8" placeholder="••••" autocomplete="off" />
+              <input type="password" id="pin-new" inputmode="numeric" maxlength="12" placeholder="••••" autocomplete="off" />
             </label>
             <label>Repeat
-              <input type="password" id="pin-repeat" inputmode="numeric" maxlength="8" placeholder="••••" autocomplete="off" />
+              <input type="password" id="pin-repeat" inputmode="numeric" maxlength="12" placeholder="••••" autocomplete="off" />
             </label>
           </div>
           <button class="btn btn-primary" id="pin-create-btn">🔒 Create vault</button>
@@ -155,7 +229,7 @@
           <p class="hint-line" id="unlock-hint">Enter your PIN to decrypt and open the vault. Repeated wrong attempts are throttled.</p>
           <div class="form-row">
             <label>PIN
-              <input type="password" id="pin-enter" inputmode="numeric" maxlength="8" placeholder="••••" autocomplete="off" />
+              <input type="password" id="pin-enter" inputmode="numeric" maxlength="12" placeholder="••••" autocomplete="off" />
             </label>
           </div>
           <button class="btn btn-primary" id="pin-unlock-btn">🔓 Unlock</button>
@@ -169,13 +243,26 @@
           <div class="vault-bar">
             <span class="vault-count" id="vault-count">0 photos</span>
             <span class="vault-bar-actions">
-              <button class="btn btn-ghost btn-small back-btn" data-back-view="studio" type="button">← Back</button>
+              <button class="btn btn-ghost btn-small back-btn" data-back-view="library" type="button">← Back</button>
               <button class="btn btn-primary btn-small" id="vault-add-btn">➕ Add photos</button>
               <button class="btn btn-ghost btn-small" id="vault-lock-btn">🔒 Lock</button>
             </span>
             <input type="file" id="vault-file" accept="image/*" multiple hidden />
           </div>
+          <div class="toolbar-grid">
+            <label>Search vault<input type="search" id="vault-search" placeholder="Name, album, or tag" autocomplete="off" /></label>
+            <label>Collection<select id="vault-filter"><option value="all">All photos</option><option value="favorites">Favorites</option></select></label>
+            <label>Album<select id="vault-album-filter"><option value="">All albums</option></select></label>
+            <label>Sort<select id="vault-sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Name A–Z</option></select></label>
+          </div>
+          <div class="toolbar-actions">
+            <button class="btn btn-ghost btn-small" id="vault-backup-btn" type="button">Encrypted backup</button>
+            <button class="btn btn-ghost btn-small" id="vault-restore-btn" type="button">Restore backup</button>
+            <button class="btn btn-ghost btn-small" id="vault-change-pin-btn" type="button">Change PIN</button>
+            <input type="file" id="vault-backup-file" accept="application/json,.json" hidden />
+          </div>
           <ul class="vault-grid" id="vault-grid"></ul>
+          <button class="btn btn-ghost" id="vault-more-btn" type="button" hidden>Show more</button>
           <p class="list-empty" id="vault-empty">Vault is empty. Add photos — encrypted copies live only on this device. 🖼</p>
         </div>
       </div>
@@ -184,19 +271,19 @@
     <!-- ======= Privacy / EXIF ======= -->
     <section class="view" id="view-exif" role="tabpanel" aria-labelledby="tab-exif" tabindex="0" hidden>
       <div class="subview-bar panel">
-        <button class="btn btn-ghost btn-small back-btn" data-back-view="studio" type="button">← Back</button>
+        <button class="btn btn-ghost btn-small back-btn" data-back-view="library" type="button">← Back</button>
         <span class="subview-title">Privacy tools</span>
       </div>
       <div class="panel">
         <h3 class="panel-title">🔍 Metadata inspector</h3>
-        <p class="hint-line">Open a JPEG to inspect readable EXIF such as GPS location, device model, and timestamps. This inspector does not read every metadata format (for example PNG/WebP metadata, XMP, IPTC, comments, TIFF, or HEIC), so “none found” is not proof that a file has no metadata.</p>
+        <p class="hint-line">Open one or more photos to inspect readable JPEG EXIF and detect common PNG/WebP/JPEG metadata containers such as GPS location, device model, and timestamps. This inspector does not read every metadata format (for example PNG/WebP metadata, XMP, IPTC, comments, TIFF, or HEIC), so “none found” is not proof that a file has no metadata.</p>
         <button class="btn btn-ghost btn-small" id="exif-open-btn">📂 Open a photo to inspect</button>
-        <input type="file" id="exif-file" accept="image/*" hidden />
+        <input type="file" id="exif-file" accept="image/*" multiple hidden />
         <ul class="insight-list" id="exif-list" hidden></ul>
         <p class="list-empty" id="exif-clean" hidden>✅ No readable JPEG EXIF tags were found. Exporting still re-encodes the image for a metadata-clean copy.</p>
         <div class="vault-bar" id="exif-export-row" hidden>
           <span class="vault-count">Want to share it?</span>
-          <button class="btn btn-primary btn-small" id="exif-clean-export-btn">⬇ Export stripped copy</button>
+          <button class="btn btn-primary btn-small" id="exif-clean-export-btn">⬇ Export stripped copies</button>
         </div>
       </div>
       <div class="panel">
@@ -236,6 +323,8 @@
         <label>Export quality default (%)
           <input type="number" id="s-quality" min="50" max="100" />
         </label>
+        <label>Library grid<select id="s-density"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label>
+        <label>Default sort<select id="s-sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Name A–Z</option><option value="size">Largest first</option></select></label>
       </div>
       <p class="hint-line">Storage used: <span id="storage-used">…</span> — everything stays in this app's sandbox.</p>
       <div class="modal-actions">
@@ -249,13 +338,21 @@
   <div class="modal-overlay viewer-overlay" id="viewer-modal" hidden role="dialog" aria-modal="true" aria-label="Vault photo viewer">
     <div class="viewer-topbar">
       <button class="btn btn-ghost btn-small back-btn" id="viewer-back" type="button">← Back to Vault</button>
-      <span class="subview-title" id="viewer-name">Vault photo</span>
+      <span class="subview-title" id="viewer-name">Photo</span>
       <button class="icon-btn viewer-close" id="viewer-close" aria-label="Close viewer">✕</button>
     </div>
     <img id="viewer-img" alt="Vault photo" />
+    <p class="viewer-info" id="viewer-info"></p>
     <div class="viewer-actions">
-      <button class="btn btn-ghost btn-small" id="viewer-export-btn">⬇ Export copy</button>
+      <button class="btn btn-ghost btn-small" id="viewer-prev-btn" type="button">← Previous</button>
+      <button class="btn btn-ghost btn-small" id="viewer-favorite-btn" type="button" aria-pressed="false">☆ Favorite</button>
+      <button class="btn btn-ghost btn-small" id="viewer-edit-btn" type="button">Edit</button>
+      <button class="btn btn-ghost btn-small" id="viewer-share-btn" type="button">Share clean</button>
+      <button class="btn btn-ghost btn-small" id="viewer-original-btn" type="button">Export original</button>
+      <button class="btn btn-ghost btn-small" id="viewer-zoom-btn" type="button" aria-pressed="false">Zoom</button>
+      <button class="btn btn-ghost btn-small" id="viewer-export-btn">⬇ Export clean</button>
       <button class="btn btn-ghost btn-small danger" id="viewer-delete-btn">🗑 Delete</button>
+      <button class="btn btn-ghost btn-small" id="viewer-next-btn" type="button">Next →</button>
     </div>
   </div>
 
