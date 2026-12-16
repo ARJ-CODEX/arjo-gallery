@@ -1,4 +1,7 @@
 <p align="center">
+
+![App icon](icon.svg)
+
   <img src="icon.png" width="140" alt="ARJO Gallery icon — glossy red and shiny gold aperture on glossy black" />
 </p>
 
