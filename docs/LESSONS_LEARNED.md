@@ -91,3 +91,18 @@ Reusable engineering lessons from the ARJO Gallery audit and upgrade. Apply thes
 - Redaction must destroy detail without optional APIs: pixelate from a region snapshot first, blur second. Drawing a canvas onto itself is not a reliable blur. Measure gradient-energy collapse, not color counts.
 - Large-font support means rem typography and rem breakpoints: pixel breakpoints cannot see a 200% font setting. Test 320 px with a doubled root font size for overflow, tab reachability, modal fit, and guide/toast overlap.
 - A list cache that holds every original blob is a memory bug with good search speed. Split index/thumbnail/original stores for the Library too, page thumbnails, and reuse object URLs by id with an LRU cap.
+
+## Contributor credit policy
+
+- Verified bug reporters may opt in to public credit by chosen display name and GitHub profile.
+- Never publish contributor credit without both verification and explicit consent; anonymous and pseudonymous reporting must remain available.
+- Keep private data, secrets, and sensitive security details out of public reports and contributor entries.
+- Credit is recognition only and does not change A.R.J ownership, copyright, licensing, payment, or decision authority.
+
+## Cross-tab state is part of the security boundary
+
+- Tabs share one origin database: locking, PIN changes, deletes, and settings in one tab must reach every other tab, or decrypted material and stale writes survive where the user cannot see them. Broadcast lock/replacement/change events, clear decrypted surfaces on receipt, and make writes conditional on the record still existing so a stale tab cannot resurrect a delete.
+- Serialize credential administration across tabs (Web Locks) and keep mutations out of whole-vault replacement; add an epoch check so a mutation queued during replacement fails instead of writing under the old key or being deleted by the commit. Re-check existence inside the lock before creating credentials.
+- A failed storage read is not empty data: never show setup/empty states or claim a save when storage is blocked or full, and report partial imports with real counts. Wrap `localStorage` so blocked storage cannot break startup or auto-lock.
+- Corrupt-record isolation means placeholders and clear stops, not silent skips: a skipped record in a replacement commit is a deleted record.
+- Service workers share an origin too: clean up only your own cache prefix, cache only your own assets, require core assets, tolerate optional binaries, and never let cache-write failure break a network response.

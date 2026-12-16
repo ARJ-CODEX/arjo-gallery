@@ -72,7 +72,7 @@ html, body {
 .brand-name { font-size: 1.5rem; font-weight: 800; letter-spacing: -0.5px; }
 .brand-accent { color: var(--gold-bright); }
 .brand-sub {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 2px;
   text-transform: uppercase;
@@ -199,8 +199,8 @@ button, a, input, select, .preset-card, .vault-cell {
 }
 .steps b { color: var(--text-1); }
 
-.hint-line { color: var(--text-2); font-size: 0.8125rem; margin: 6px 0 12px; }
-.insight { color: var(--gold); font-size: 0.8125rem; margin: 10px 0 0; }
+.hint-line { color: var(--text-2); font-size: 0.875rem; margin: 6px 0 12px; }
+.insight { color: var(--gold); font-size: 0.875rem; margin: 10px 0 0; }
 
 /* ======= Buttons ======= */
 .btn {
@@ -230,7 +230,7 @@ button, a, input, select, .preset-card, .vault-cell {
 }
 .btn-ghost:hover { border-color: var(--gold); }
 .btn-ghost.danger:hover { border-color: var(--accent-2); color: var(--accent-2); }
-.btn-tiny { min-height: 44px; padding: 9px 13px; font-size: 0.7812rem; }
+.btn-tiny { min-height: 44px; padding: 9px 13px; font-size: 0.8125rem; }
 .btn-small { min-height: 44px; padding: 10px 14px; font-size: 0.8125rem; }
 
 /* ======= Studio ======= */
@@ -262,7 +262,7 @@ button, a, input, select, .preset-card, .vault-cell {
   padding: 10px 4px 2px;
   flex-wrap: wrap;
 }
-.zoom-hint { color: var(--text-2); font-size: 0.75rem; margin-right: auto; }
+.zoom-hint { color: var(--text-2); font-size: 0.8125rem; margin-right: auto; }
 
 /* Presets */
 .preset-grid {
@@ -293,7 +293,7 @@ button, a, input, select, .preset-card, .vault-cell {
   background: #0c0c10;
 }
 .preset-name {
-  font-size: 0.7188rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   color: var(--text-2);
   margin-top: 6px;
@@ -308,7 +308,7 @@ button, a, input, select, .preset-card, .vault-cell {
 }
 .slider-row { display: flex; align-items: center; gap: 12px; }
 .slider-row label {
-  font-size: 0.7812rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   color: var(--text-2);
   width: 90px;
@@ -317,7 +317,7 @@ button, a, input, select, .preset-card, .vault-cell {
 .slider-row input[type="range"] { flex: 1; min-width: 60px; accent-color: var(--accent-2); }
 .slider-row .slider-val {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--gold);
   width: 44px;
   text-align: right;
@@ -336,7 +336,7 @@ button, a, input, select, .preset-card, .vault-cell {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 0.7812rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   color: var(--text-2);
   min-width: 120px;
@@ -351,12 +351,13 @@ input, select {
   min-height: 48px;
   padding: 10px 12px;
   font-family: var(--font-sans);
-  font-size: 0.875rem;
+  font-size: 1rem;
 }
 input:focus, select:focus { border-color: var(--gold-bright); box-shadow: 0 0 0 3px rgba(212,175,55,.28); }
 
 .seg { display: inline-flex; gap: 6px; }
 .seg-btn {
+  min-height: 44px;
   background: var(--bg-3);
   border: 1px solid var(--line);
   color: var(--text-1);
@@ -428,7 +429,7 @@ input:focus, select:focus { border-color: var(--gold-bright); box-shadow: 0 0 0 
   position: absolute;
   left: 6px;
   bottom: 6px;
-  font-size: 0.625rem;
+  font-size: 0.75rem;
   font-weight: 700;
   color: #fff;
   background: rgba(10, 10, 12, 0.72);
@@ -527,7 +528,7 @@ input:focus, select:focus { border-color: var(--gold-bright); box-shadow: 0 0 0 
 .footer {
   text-align: center;
   color: var(--text-2);
-  font-size: 0.7812rem;
+  font-size: 0.8125rem;
   margin-top: 26px;
 }
 .footer a { color: var(--gold); text-decoration: none; }
@@ -613,13 +614,13 @@ input:focus, select:focus { border-color: var(--gold-bright); box-shadow: 0 0 0 
 .library-hero { display:flex; justify-content:space-between; gap:16px; align-items:center; }
 .library-hero-actions,.toolbar-actions,.selection-bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 .toolbar-grid { display:grid; grid-template-columns:repeat(4,minmax(150px,1fr)); gap:12px; margin-bottom:12px; }
-.toolbar-grid label { display:flex; flex-direction:column; gap:5px; font-size: 0.7812rem; font-weight:700; color:var(--text-2); }
+.toolbar-grid label { display:flex; flex-direction:column; gap:5px; font-size: 0.8125rem; font-weight:700; color:var(--text-2); }
 .library-tools.dragging { outline:3px dashed var(--gold-bright); outline-offset:-8px; }
 .selection-bar { margin:12px 0; padding:10px; border:1px solid var(--line); border-radius:var(--radius-sm); background:rgba(11,11,15,.72); }
 .library-grid { margin-top:14px; }
 body[data-density="compact"] .library-grid { grid-template-columns:repeat(auto-fill,minmax(82px,1fr)); gap:6px; }
 .vault-cell.selected { border-color:var(--gold-bright); box-shadow:0 0 0 3px rgba(255,224,138,.55),0 16px 32px rgba(0,0,0,.38); transform:translateY(-2px) scale(.985); }
-.cell-name { position:absolute; left:6px; right:6px; top:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size: 0.6875rem; font-weight:800; color:#fff; background:rgba(10,10,12,.68); padding:3px 7px; border-radius:20px; }
+.cell-name { position:absolute; left:6px; right:6px; top:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size: 0.75rem; font-weight:800; color:#fff; background:rgba(10,10,12,.68); padding:3px 7px; border-radius:20px; }
 .viewer-info { color:var(--text-2); text-align:center; max-width:94vw; }
 .viewer-actions { flex-wrap:wrap; justify-content:center; }
 #edit-canvas { touch-action:none; }
@@ -699,3 +700,9 @@ body[data-density="compact"] .library-grid { grid-template-columns: repeat(auto-
 }
 .arj-guide-body h2 { font-size: 1.4rem; margin: 0.4em 0; }
 .arj-guide-body h3 { font-size: 1.15rem; margin: 1em 0 0.4em; }
+
+/* Readable text and touch targets: nothing below 0.75rem, controls at
+   least 44px, range sliders get a full-height touch area. */
+input[type="range"] { min-height: 44px; }
+.footer a { display: inline-block; padding: 10px 4px; }
+.arj-guide-body a { color: #ffd7dc; }

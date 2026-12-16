@@ -2,6 +2,29 @@
 
 ARJO Gallery is an offline photo library, photo studio, privacy tool, and encrypted private vault by A.R.J. Photos are processed on this device. There is no account, cloud upload, analytics, or watermark.
 
+<!-- download-status:start -->
+## Download
+
+**Current version:** 1.0.0 (development version on `main`)
+
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases)
+
+Older GitHub Releases exist, but their assets may not match the current development version above. Check the release date, version, file names, checksums, and signing notes before installing.
+
+| Platform | Availability | Install |
+| --- | --- | --- |
+| Android | Build configured; current workflow APK is debug-signed | Use only an APK attached to an official release above; export important vault photos before changing signing keys. |
+| Windows | No dedicated Windows package | Use the installable web/PWA build in a supported browser. |
+| Linux | No dedicated Linux package | Use the installable web/PWA build in a supported browser. |
+
+### Verify before installing
+
+- Download only from the official GitHub Releases page above.
+- When release assets are published, verify the SHA-256 checksum if a checksum file is provided with that release. No checksum is claimed here for an unpublished or older asset.
+- Android release signing and Windows code signing require owner signing material. Until a release explicitly states otherwise, treat Android builds as debug-signed or unsigned and Windows builds as unsigned; operating-system warnings may appear.
+- See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
+<!-- download-status:end -->
+
 ## Library
 
 - Select **Add photos** to import one or many images, use **Camera** on supported phones, or drag image files into the Library panel.
@@ -32,7 +55,7 @@ ARJO Gallery is an offline photo library, photo studio, privacy tool, and encryp
 
 - Create a 6–12 digit PIN. Use the longest practical PIN. Change PIN (in a secure password dialog, never a plain text prompt) re-encrypts every Vault record through a crash-safe journal: if the app closes or crashes midway, the next launch either rolls back to the old PIN or finishes with the new PIN — the vault is never left half-converted. The PIN is never stored; it derives the AES-GCM key with PBKDF2.
 - Vault photos, thumbnails, names, favorites, albums, and tags are encrypted at rest. A fresh IV is used for each encrypted field.
-- Search and sort decrypted names/albums only while unlocked. Locking or backgrounding clears the key, decrypted grid, viewer, object URLs, and any decrypted Vault photo open in Studio (with a warning before auto-lock if Studio edits are unsaved).
+- Search and sort decrypted names/albums only while unlocked. Locking or backgrounding clears the key, decrypted grid, viewer, object URLs, and any decrypted Vault photo open in Studio (with a warning before auto-lock if Studio edits are unsaved). Locking in one browser tab also locks every other open tab and clears its decrypted grid, viewer, and Studio photo; changing the PIN or restoring a backup in one tab locks the others. Library and Vault changes made in one tab appear in the others, and a photo deleted in one tab is not brought back by a stale tab.
 - Repeated wrong PIN attempts are throttled. If the PIN is forgotten, encrypted photos cannot be recovered.
 - **Encrypted backup** exports encrypted records and PIN derivation material. Anyone with that file can attempt PINs offline, so store it securely. Restore replaces the current vault after confirmation through the same crash-safe journal, so an interrupted restore cannot half-replace the vault; unlock with the backup PIN afterward. A backup file is roughly one third larger than the encrypted photos it contains; very large vaults need enough free space for the download and for restore.
 - **Export clean** downloads a re-encoded copy without ordinary embedded metadata. **Export original** (in the photo viewer) downloads the exact stored file after a warning — it may contain GPS and device metadata, so share it only deliberately.
@@ -44,7 +67,7 @@ ARJO Gallery is an offline photo library, photo studio, privacy tool, and encryp
 
 - Settings controls vault auto-lock, default export quality, Library grid density, and default sort. Unsaved settings ask before discarding.
 - Main menu: Library, Studio, Vault, Privacy. Keyboard shortcuts 1–4 switch views when not typing. Arrow keys move between focused tabs. Escape closes the current viewer/modal or goes back. If your system requests reduced motion, ARJO Gallery turns off animation and movement effects.
-- The in-app **Guide** button opens this complete guide offline.
+- The in-app **Guide** button opens this complete guide offline. Back, Close, Escape, and browser/Android back close the guide and return focus to where you were; keyboard shortcuts do not switch views behind the guide or an open dialog.
 
 ## Pro and support
 
@@ -62,12 +85,20 @@ ARJO Gallery is an offline photo library, photo studio, privacy tool, and encryp
 
 ## Troubleshooting
 
-- Import fails: try JPEG, PNG, or WebP; check free storage; import fewer very large files at once.
+- Import fails: try JPEG, PNG, or WebP; check free storage; import fewer very large files at once. If storage is full or blocked, the app says so and reports how many photos were actually saved; it never shows an empty library or PIN setup just because storage could not be read.
 - Export fails: choose a smaller maximum size or PNG.
 - Vault will not unlock: wait for throttling to expire and check the PIN. There is no recovery path.
 - A photo looks cropped: change crop ratio or Crop X/Y, or return to Free.
 - Blur is too weak or misplaced: clear blur areas and draw a larger area.
 - Library appears empty after changing browser/profile: local data is profile-specific; import your backup/originals again.
+
+## Bug reports and contributor credit
+
+A person who submits a valid bug report that A.R.J verifies may opt in to public credit as a development contributor. With explicit consent, the contributor's chosen display name and GitHub profile may be listed in `CONTRIBUTORS.md` and linked from the README or guide.
+
+Credit is never added without both verification and consent. Reporters may remain anonymous or use a pseudonym. Do not include passwords, API keys, private files, personal data, or unredacted security details in a public report. Duplicate, spam, self-promotional, abusive, or unverifiable reports are not eligible for credit.
+
+Contributor credit is recognition only. It does not transfer ownership, copyright, licensing rights, payment rights, or project decision authority. A.R.J remains the owner of this app. A credited contributor may request correction or removal of their public credit. See `CONTRIBUTING.md` for the reporting and opt-in process.
 
 ## License
 

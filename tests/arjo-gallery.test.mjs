@@ -88,7 +88,7 @@ test("EXIF rendering and vault names use textContent, never innerHTML", () => {
   assert.doesNotMatch(js, /\.innerHTML\s*=/);
   assert.match(js, /heading\.textContent = label/);
   assert.match(js, /text\.textContent = value/);
-  assert.match(js, /button\.setAttribute\("aria-label", `Open vault photo \$\{photo\.name\}`\)/);
+  assert.match(js, /Open vault photo \$\{photo\.name\}/);
   assert.match(html, /Content-Security-Policy/);
 });
 
@@ -282,7 +282,7 @@ test("license and documentation tell the truth", () => {
 });
 
 test("service worker is network-first, caches only successful same-origin GETs, and falls back offline", async () => {
-  assert.match(sw, /arjogallery-v6/);
+  assert.match(sw, /arjogallery-v7/);
   assert.match(sw, /response\.ok/);
   assert.match(sw, /url\.origin !== self\.location\.origin/);
 
@@ -293,6 +293,7 @@ test("service worker is network-first, caches only successful same-origin GETs, 
     async addAll() {},
     async add() {},
     async put(request, response) { this.puts.push([request.url, response.body]); },
+    async match(request) { return request === "./" || request.url?.endsWith("/app.js") ? cachedResponse : undefined; },
   };
   const context = {
     URL,
@@ -301,12 +302,13 @@ test("service worker is network-first, caches only successful same-origin GETs, 
     fetch: async () => { throw new Error("offline"); },
     caches: {
       async open() { return cache; },
-      async keys() { return ["arjogallery-v1", "arjogallery-v6"]; },
+      async keys() { return ["arjogallery-v1", "arjogallery-v7", "other-app-v3"]; },
       async delete() { return true; },
       async match(request) { return request === "./" || request.url?.endsWith("/app.js") ? cachedResponse : undefined; },
     },
     self: {
       location: { origin: "https://example.test" },
+      registration: { scope: "https://example.test/arjo-gallery/" },
       addEventListener(name, fn) { listeners[name] = fn; },
       skipWaiting: async () => {},
       clients: { claim: async () => {} },
@@ -316,7 +318,7 @@ test("service worker is network-first, caches only successful same-origin GETs, 
   vm.runInContext(sw, context);
   let responsePromise;
   listeners.fetch({
-    request: { method: "GET", url: "https://example.test/app.js", mode: "cors" },
+    request: { method: "GET", url: "https://example.test/arjo-gallery/app.js", mode: "cors", headers: new Map() },
     respondWith(promise) { responsePromise = promise; },
   });
   assert.equal(await responsePromise, cachedResponse);
@@ -635,4 +637,72 @@ test("stress: journal action and redaction plan stay bounded on hostile input", 
     const plan = app.redactionPlan(4000, 3000, { x: 0.9, y: 0.9, w: 0.5, h: 0.5 });
     assert.ok(plan.x + plan.bw <= 4000 && plan.y + plan.bh <= 3000);
   }
+});
+
+test("cross-tab lock and sync clear decrypted material in every tab", () => {
+  assert.match(js, /new BroadcastChannel\("arjogallery-sync"\)/);
+  assert.match(js, /broadcastSync\("vault-lock"\)/);
+  assert.match(js, /Vault locked in another tab/);
+  assert.match(js, /vault-replaced/);
+  assert.match(js, /library-changed/);
+  assert.match(js, /addEventListener\("storage"/);
+  assert.match(js, /idbWriteStoresIfPresent\("photos", id/);
+  assert.match(js, /idbWriteStoresIfPresent\("library", id/);
+  assert.match(js, /arjogallery-vault-admin/);
+  assert.match(js, /arjogallery-vault-data/);
+  assert.match(js, /assertVaultEpoch/);
+  assert.match(js, /A vault already exists \(it may have been created in another tab\)/);
+});
+
+test("blocked or full storage is reported honestly, never as empty or saved", () => {
+  assert.match(js, /function safeStorageGet/);
+  assert.equal((js.match(/localStorage\.(getItem|setItem|removeItem)\(/g) || []).length, 3);
+  assert.match(js, /Storage is full on this device/);
+  assert.match(js, /Never show PIN setup when storage merely failed to read/);
+  assert.match(js, /Library storage could not be read, so this list may be incomplete/);
+  assert.match(js, /Settings could not be saved because storage is blocked or full/);
+  assert.equal(app.storageErrorMessage({ name: "QuotaExceededError" }).includes("full"), true);
+  assert.equal(app.safeDateText("garbage"), "Unknown date");
+  assert.equal(app.safeDateText(0), "Unknown date");
+});
+
+test("one corrupt record cannot break the library or vault grid", () => {
+  assert.match(js, /safeDateText\(photo\.added\)/);
+  assert.doesNotMatch(js, /cellDateFormat\.format\(photo\.added/);
+  assert.match(js, /thumbnail unavailable/);
+  assert.match(js, /One Vault record is incomplete, so the backup was stopped/);
+  assert.match(js, /One Vault photo could not be decrypted, so the PIN was not changed/);
+});
+
+test("modal guards, guide history/focus, and shortcut scope agree", () => {
+  assert.match(js, /modalGuards\["settings-modal"\]/);
+  assert.match(js, /modalGuards\["text-entry-modal"\]/);
+  assert.match(js, /modalGuards\["pin-change-modal"\]/);
+  assert.match(js, /arj-guide-backdrop/);
+  assert.match(guideJs, /history\.pushState\(\{guide:true/);
+  assert.match(guideJs, /Focus trap/);
+  assert.match(guideJs, /stopPropagation/);
+});
+
+test("service worker cache scope stays inside this app and tolerates missing icons", () => {
+  assert.match(sw, /key\.startsWith\("arjogallery-"\)/);
+  assert.match(sw, /Promise\.all\(CORE_ASSETS/);
+  assert.match(sw, /Promise\.allSettled\(OPTIONAL_ASSETS/);
+  assert.match(sw, /must never break a page/);
+  assert.match(sw, /CACHEABLE\.has\(name\)/);
+});
+
+test("readable text and touch targets have a floor", () => {
+  const sizes = [...css.matchAll(/font-size: ([0-9.]+)rem/g)].map((m) => Number(m[1]));
+  assert.ok(Math.min(...sizes) >= 0.75, `smallest font ${Math.min(...sizes)}rem`);
+  assert.match(css, /\.seg-btn \{\s*min-height: 44px;/);
+  assert.match(css, /input\[type="range"\] \{ min-height: 44px; \}/);
+  assert.match(css, /font-size: 1rem;/);
+});
+
+test("android staging copies guide, worker, guide text, and icons tolerantly", () => {
+  assert.match(workflow, /cp index\.html style\.css app\.js guide\.js sw\.js GUIDE\.md manifest\.json mobile\/www\//);
+  assert.match(workflow, /for icon in icon\.png icon-192\.png icon-512\.png icon-maskable-512\.png apple-touch-icon\.png favicon\.ico icon\.svg/);
+  assert.match(workflow, /Optional icon \$icon is missing/);
+  assert.match(workflow, /icon\.png is missing; keeping default launcher icons/);
 });

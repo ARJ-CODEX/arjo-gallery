@@ -4,6 +4,19 @@ All notable changes to ARJO Gallery are documented here.
 
 ## Unreleased
 
+### Cross-tab, storage-honesty, and corrupt-record fixes
+
+- Locking the Vault in one tab now locks every open tab and clears decrypted grid, viewer, Studio photo, and key there too (BroadcastChannel with a storage-event fallback). PIN create/change and backup restore lock other tabs; Library/Vault/settings changes sync across tabs; conditional writes stop a stale tab resurrecting a deleted photo; Web Locks serialize PIN administration and keep vault mutations out of a PIN change/restore, with an epoch check so a queued old-key write fails instead of stranding a photo. A second tab still showing PIN setup can no longer overwrite the PIN another tab created.
+- Blocked/full storage is honest: storage reads/writes never throw through startup, auto-lock, or settings; a failed storage read never shows PIN setup or an empty library; partial imports report how many photos actually saved; settings/Pro activation only claim success when saved.
+- One corrupt record cannot break the Library or Vault: corrupt dates render as "Unknown date", a corrupt Vault thumbnail shows a labeled placeholder cell that can still be opened or deleted, backup/PIN change stop with a clear message instead of skipping (and deleting) a corrupt record.
+- Guide and dialogs agree on Back/Escape/history/focus: the guide traps focus, closes on browser/Android back, and shortcuts no longer switch views behind the guide or a modal; Escape/browser back run the same unsaved-settings, album-entry, and PIN-clearing guards as Back/Close. Studio Escape asks before discarding unsaved edits.
+- Service worker v7 only cleans up its own caches, only caches this app's assets, requires core text assets at install while tolerating missing binary icons, and a full/blocked cache can no longer break a network-served page. Android staging copies `guide.js`, `sw.js`, `GUIDE.md`, and icons when present, warning instead of failing when binary icons are absent.
+- Readable text floor (nothing below 0.75rem, 1rem inputs) and 44px touch targets for segmented buttons, sliders, and footer links.
+
+- Added a prominent Download section near the top of the README and guide with the current development version, honest platform availability, official GitHub Releases link, install steps, checksum guidance, signing status, and changelog link.
+
+
+- Added an opt-in contributor-credit policy for verified bug reporters, with consent, privacy, and anti-spam safeguards.
 ### Crash-safe vault, grid, and layout fixes
 
 - PIN change and encrypted-backup restore are now journaled two-phase operations (database v4 `vaultStaging` store): records stage one at a time with the live vault untouched, a single journal flip marks the replacement ready, and recovery at startup/before unlock either rolls staging back or finishes the commit — including the PIN swap in the same transaction that clears the journal. An interrupted change can no longer leave records split between old and new keys.

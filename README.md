@@ -7,6 +7,29 @@
 
 # 📷 ARJO Gallery
 
+<!-- download-status:start -->
+## Download
+
+**Current version:** 1.0.0 (development version on `main`)
+
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases)
+
+Older GitHub Releases exist, but their assets may not match the current development version above. Check the release date, version, file names, checksums, and signing notes before installing.
+
+| Platform | Availability | Install |
+| --- | --- | --- |
+| Android | Build configured; current workflow APK is debug-signed | Use only an APK attached to an official release above; export important vault photos before changing signing keys. |
+| Windows | No dedicated Windows package | Use the installable web/PWA build in a supported browser. |
+| Linux | No dedicated Linux package | Use the installable web/PWA build in a supported browser. |
+
+### Verify before installing
+
+- Download only from the official GitHub Releases page above.
+- When release assets are published, verify the SHA-256 checksum if a checksum file is provided with that release. No checksum is claimed here for an unpublished or older asset.
+- Android release signing and Windows code signing require owner signing material. Until a release explicitly states otherwise, treat Android builds as debug-signed or unsigned and Windows builds as unsigned; operating-system warnings may appear.
+- See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
+<!-- download-status:end -->
+
 ## Complete local gallery
 
 ARJO Gallery now includes an offline Library with multi-photo/camera import, drag-and-drop, search, albums, favorites, archive, trash, sorting, selection, and batch clean export/share/Vault copy. Studio adds Undo/Redo, straighten, crop positioning, captions, privacy blur areas, WebP, export sizing, Save to Library, and Share clean copy. Vault encrypts photos, thumbnails, names, favorites, albums, and tags; it supports search/sort/filter, viewer navigation, and explicit encrypted backup/restore. Privacy inspects multiple files and detects common JPEG/PNG/WebP/HEIC metadata containers before re-encoded clean exports.
@@ -34,6 +57,7 @@ See the complete guide in `GUIDE.md` or select **Guide** inside the app. Researc
 - 🔍 **JPEG EXIF inspector** — shows readable GPS, device, timestamp, and camera-setting tags when present
 - 🔐 **Encrypted vault** — photos, thumbnails, and names are encrypted at rest with AES-GCM; the key is derived from the PIN with PBKDF2 and kept only in memory while unlocked. Separate index/thumbnail stores keep large vaults responsive: the grid never loads every photo ciphertext, and names/thumbnails decrypt with bounded parallelism
 - 🧭 **Clear navigation** — main menu tabs, Back/Close controls, Escape handling, browser-history support, and native Android back handling when the Capacitor App plugin is available
+- **Honest storage states** — full or blocked storage is reported as such (never as an empty library, PIN setup, or a successful save), and one corrupt record cannot break the Library or Vault grid
 - **Smooth interaction** — glossy red-led ARJO identity, transform/opacity transitions with entrance motion capped to the first screenful of grid cells, cached Library/Vault grid rendering, display-resolution Studio preview with `requestAnimationFrame` throttling, and complete `prefers-reduced-motion` support (animation and transform states off)
 - 📱 **PWA** — installable, with a network-first service worker, offline cache fallback, and a red-dominant icon set (192/512, maskable, Apple touch, ICO, and SVG) framed for phone launcher masks
 - 🌑 **Dark glossy theme** — glossy red is dominant, supported by glossy black and shiny gold
@@ -44,7 +68,7 @@ See the complete guide in `GUIDE.md` or select **Guide** inside the app. Researc
 - Vault records use a fresh random 12-byte AES-GCM IV for every encrypted photo, thumbnail, and name. Record IDs are authenticated as additional data.
 - The PIN is not stored. A salted PBKDF2 verifier checks the PIN, while a separate salt derives the vault encryption key. Repeated wrong PIN attempts are throttled.
 - Older plaintext vault records are migrated after a successful unlock. The encryption salt is persisted before migration, and a record that fails migration is left untouched so a later unlock can retry.
-- Locking clears the in-memory key, decrypted vault index, vault grid, viewer image, search text, object URLs, and any decrypted Vault photo open in Studio. Auto-lock warns first when Studio edits are unsaved, and manual lock asks before discarding them.
+- Locking clears the in-memory key, decrypted vault index, vault grid, viewer image, search text, object URLs, and any decrypted Vault photo open in Studio — in every open tab, not just the tab that locked. PIN change and backup restore lock other tabs, cross-tab changes stay in sync, and stale tabs cannot resurrect deleted photos. Auto-lock warns first when Studio edits are unsaved, and manual lock asks before discarding them.
 - PIN change and backup restore run through a crash-safe journal (database v4 staging store): an interrupted change rolls back to the old PIN or finishes with the new PIN on next launch, never a half-converted vault. PIN entry uses secure password dialogs, never plain text prompts.
 - Vault dates, sizes, and types live inside encrypted metadata; stored records and the index carry no plaintext date/size/type, and legacy records are migrated and stripped on unlock. The Library lists/searches from a lightweight index and loads thumbnails per page, so large collections do not hold every original in memory.
 - Privacy blur areas are pixelated first and blurred second, so private detail is destroyed even on browsers without canvas filter support. The vault also locks when the app goes to the background and after the configured inactivity period.
@@ -99,9 +123,10 @@ Important limitations:
 
 | Key | Action |
 | --- | --- |
-| `1` | Studio |
-| `2` | Vault |
-| `3` | Privacy |
+| `1` | Library |
+| `2` | Studio |
+| `3` | Vault |
+| `4` | Privacy |
 | `←` / `→` | Move between menu tabs when a tab is focused |
 | `Esc` | Close the current modal/viewer or go back |
 
@@ -132,6 +157,14 @@ arjo-gallery/
 ## Trademark and branding
 
 **ARJO Gallery™** and its logo are the exclusive brand of **A.R.J**. The ARJO name and logo may be used only to refer to this original project. They may not be used to rebrand, redistribute, or present another product as an official ARJO release.
+
+## Bug reports and contributor credit
+
+A person who submits a valid bug report that A.R.J verifies may opt in to public credit as a development contributor. With explicit consent, the contributor's chosen display name and GitHub profile may be listed in `CONTRIBUTORS.md` and linked from the README or guide.
+
+Credit is never added without both verification and consent. Reporters may remain anonymous or use a pseudonym. Do not include passwords, API keys, private files, personal data, or unredacted security details in a public report. Duplicate, spam, self-promotional, abusive, or unverifiable reports are not eligible for credit.
+
+Contributor credit is recognition only. It does not transfer ownership, copyright, licensing rights, payment rights, or project decision authority. A.R.J remains the owner of this app. A credited contributor may request correction or removal of their public credit. See `CONTRIBUTING.md` for the reporting and opt-in process.
 
 ## License
 
