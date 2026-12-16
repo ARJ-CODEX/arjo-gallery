@@ -23,7 +23,7 @@ See the complete guide in `GUIDE.md` or select **Guide** inside the app. Researc
 
 **ARJO Gallery** is an offline photo studio with Original plus **15 creative presets**, an **AES-GCM encrypted PIN vault**, and **metadata-clean re-encoded exports**. No account, cloud service, subscription, analytics, or watermark.
 
-**Web app: [arj-codex.github.io/arjo-gallery](https://arj-codex.github.io/arjo-gallery)**
+**Web app: [arj-codex.github.io/arjo-gallery](https://arj-codex.github.io/arjo-gallery)** · **Source: [github.com/ARJ-CODEX/arjo-gallery](https://github.com/ARJ-CODEX/arjo-gallery)** · **More by A.R.J: [github.com/ARJ-CODEX](https://github.com/ARJ-CODEX)**
 
 ## Highlights
 
@@ -32,9 +32,9 @@ See the complete guide in `GUIDE.md` or select **Guide** inside the app. Researc
 - 🧲 **Frame tools** — rotation, flips, and center crops (1:1, 4:5, 16:9)
 - ⬇ **Metadata-clean exports** — Studio, Privacy, and Vault exports decode the pixels and encode a new JPEG or PNG; the original file is never downloaded as a “clean” copy
 - 🔍 **JPEG EXIF inspector** — shows readable GPS, device, timestamp, and camera-setting tags when present
-- 🔐 **Encrypted vault** — photos, thumbnails, and names are encrypted at rest with AES-GCM; the key is derived from the PIN with PBKDF2 and kept only in memory while unlocked
+- 🔐 **Encrypted vault** — photos, thumbnails, and names are encrypted at rest with AES-GCM; the key is derived from the PIN with PBKDF2 and kept only in memory while unlocked. Separate index/thumbnail stores keep large vaults responsive: the grid never loads every photo ciphertext, and names/thumbnails decrypt with bounded parallelism
 - 🧭 **Clear navigation** — main menu tabs, Back/Close controls, Escape handling, browser-history support, and native Android back handling when the Capacitor App plugin is available
-- **Smooth interaction** — glossy red-led ARJO identity, transform/opacity transitions, requestAnimationFrame-throttled preview rendering, and `prefers-reduced-motion` support
+- **Smooth interaction** — glossy red-led ARJO identity, transform/opacity transitions with entrance motion capped to the first screenful of grid cells, cached Library/Vault grid rendering, display-resolution Studio preview with `requestAnimationFrame` throttling, and complete `prefers-reduced-motion` support (animation and transform states off)
 - 📱 **PWA** — installable, with a network-first service worker, offline cache fallback, and a red-dominant icon set (192/512, maskable, Apple touch, ICO, and SVG) framed for phone launcher masks
 - 🌑 **Dark glossy theme** — glossy red is dominant, supported by glossy black and shiny gold
 
@@ -44,7 +44,7 @@ See the complete guide in `GUIDE.md` or select **Guide** inside the app. Researc
 - Vault records use a fresh random 12-byte AES-GCM IV for every encrypted photo, thumbnail, and name. Record IDs are authenticated as additional data.
 - The PIN is not stored. A salted PBKDF2 verifier checks the PIN, while a separate salt derives the vault encryption key. Repeated wrong PIN attempts are throttled.
 - Older plaintext vault records are migrated after a successful unlock. The encryption salt is persisted before migration, and a record that fails migration is left untouched so a later unlock can retry.
-- Locking clears the in-memory key, vault grid, viewer image, and object URLs. The vault also locks when the app goes to the background.
+- Locking clears the in-memory key, decrypted vault index, vault grid, viewer image, search text, and object URLs. The vault also locks when the app goes to the background and after the configured inactivity period.
 - A short numeric PIN has limited entropy. Encryption protects stored vault data, but it cannot protect photos while the vault is unlocked or against malicious code already running in the app origin. Use a longer PIN where possible.
 - If the PIN is forgotten, encrypted vault photos cannot be recovered.
 
@@ -53,6 +53,10 @@ See the complete guide in `GUIDE.md` or select **Guide** inside the app. Researc
 The inspector reads selected **JPEG EXIF** tags. It does not parse every metadata container, including PNG/WebP metadata, XMP, IPTC, JPEG comments, TIFF, or HEIC metadata. “No readable JPEG EXIF found” therefore does not prove that a file contains no metadata.
 
 Exports are re-encoded from decoded pixels, so ordinary embedded metadata is not copied. Very large exports are capped at **4096 px** on the longest side to reduce mobile memory failures; the interface shows the capped export size before download. Animated images export as a still image.
+
+## Pro and support
+
+The free version is complete (Library, Studio, encrypted Vault, Privacy). A paid Pro tier is planned: **Settings → ARJO Gallery Pro & Support** contains the entitlement status and license-key activation (format/checksum validated locally; only a key hash is stored). No payment is taken in this version, and sponsor/crypto gateways are placeholders that stay disabled until real public payment details are supplied — no invented wallet addresses or fake checkout.
 
 ## Getting started
 
@@ -138,7 +142,7 @@ The application icon is transparent outside its brand frame, with glossy black o
 ## Verified limitations
 
 - Service-worker installation no longer fails if optional binary icons are absent from a text-only repository snapshot; core text assets are required and icons are cached opportunistically. Proper PNG/ICO files should still be uploaded for install prompts and launchers.
-- Vault grid rendering is paginated and page thumbnails decrypt in parallel, but search/sort currently decrypts names and organization metadata for the collection and IndexedDB records still contain photo ciphertext beside thumbnail ciphertext. A separate thumbnail/index store is a future migration, not claimed as done.
+- Vault storage uses separate IndexedDB stores: full encrypted records, a lightweight encrypted index (name/organization metadata and sizes only), and encrypted thumbnails. Grid rendering reads the index, decrypts names/metadata with bounded parallelism (8 at a time), and fetches/decrypts only the visible page of thumbnails; a photo's ciphertext is loaded only when that photo is opened, exported, or re-encrypted. Pre-v3 vaults are backfilled one record at a time on unlock, and plaintext legacy records still migrate retry-safely. Search/sort still decrypts every name/metadata entry while unlocked (small), and the Library (not encrypted) still loads its local records for organization.
 - New PINs require 6–12 digits. PIN verifier and encryption key derivation use 600,000 PBKDF2-SHA256 iterations; older verifiers upgrade after successful unlock. Local lockout counters can be tampered with by someone who can edit the device database, so they are a delay, not a security boundary.
 - Vault added dates move into encrypted metadata for new/changed records; ciphertext sizes and record counts remain visible to someone with database access.
 - Images over 100 MB or 80 megapixels are rejected before Studio/Library/Vault processing to reduce memory failure. Browser decoders may still use substantial memory below those limits.

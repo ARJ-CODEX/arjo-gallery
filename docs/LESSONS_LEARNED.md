@@ -61,3 +61,21 @@ Reusable engineering lessons from the ARJO Gallery audit and upgrade. Apply thes
 - Inline guide styles violate a strict CSP. Guide styling belongs in the app stylesheet and the service worker must cache `guide.js`.
 - Encrypted backups need explicit offline-guessing warnings and hostile-structure validation before restore.
 
+
+## Vault scalability and first-run clarity
+
+- Never `getAll()` a store that contains originals to render a list. Separate index and thumbnail stores, page the visible items, bound decrypt parallelism, and load one original on demand. Migration/backfill must stream by key, one record at a time.
+- `event.currentTarget` is null after an async handler awaits. Capture the button synchronously or busy-state cleanup silently does nothing and the control stays disabled forever — test lock/unlock twice, not once.
+- Locking must clear decrypted index data, search text, and viewer state, and in-flight renders need a generation guard so they cannot repaint private content after lock.
+- Verify-before-rewrite for PIN change; validate-and-decode-before-mutate for backup restore. Hostile backups (duplicate IDs, bad PIN material, non-base64 payloads) must be rejected before any store changes.
+- Immediately usable means: empty states show one primary action, search/filter clutter appears only when there is something to search, every control label says what happens (Copy, not Move), icon-only essential controls get text labels, and Back buttons name their destination.
+
+## Animation and rendering performance
+
+- Audit motion by counting simultaneous animations, not by looking at one element: 120 grid cells plus every panel animating at once is a jank spike even when each animation is transform-only. Cap entrance motion to the first screenful, stagger briefly, and let one view transition carry tab switches.
+- `background-attachment: fixed` and `backdrop-filter` over a scrolling grid repaint the viewport on every scroll frame, especially on phones. If the bar background is near-opaque, the blur buys nothing.
+- A list render must never re-read the store it just rendered. Cache records (Library) and decrypted index/thumbnails (Vault) with explicit invalidation on every write and total clearing on lock; selection and other per-item state toggles update in place.
+- Build lists into a document fragment and swap once; share `Intl.DateTimeFormat` instances; do not rebuild `<select>` options or set body data attributes when nothing changed.
+- Render previews at display resolution (CSS size x DPR, capped), transform a downscaled source for slider-rate work, draw thumbnails into canvases instead of encoding data URLs, and never resize a canvas backing store when dimensions are unchanged.
+- Reduced motion means off: `animation: none`, `transition: none`, and no hover/active transform states — a 0.01 ms duration still flashes transforms. Hover lifts belong inside `@media (hover: hover)`.
+- Measure before and after with the same seeded workload (scroll frame deltas, slider drag, search, tab switch, long tasks) in a real browser engine; report the environment, since shared-CPU numbers are comparative, not device truth.

@@ -4,6 +4,26 @@ All notable changes to ARJO Gallery are documented here.
 
 ## Unreleased
 
+### Animation and rendering performance
+
+- Removed the two scroll-repaint traps: the fixed-attachment page gradient and the backdrop blur on the sticky tab bar (its background was already near-opaque). Measured on a seeded 240-photo library in mobile Chromium, median scroll frame time fell from about 67 ms to about 17 ms.
+- Grid entrance motion is capped to the first 24 cells with a short stagger instead of animating all 120 cells of a page at once; panels and insight items no longer re-animate on every tab switch (the view transition covers it). Off-screen cells use `content-visibility` so the browser skips their rendering work.
+- Library records are cached after first load: search, filter, sort, "Show more", and selection no longer re-read every photo blob from IndexedDB or rebuild the grid per tap. Selection toggles in place. Both grids build into a document fragment and swap once, share one date formatter, and only rebuild the album menu when albums change. A render-generation guard stops stale Library renders repainting.
+- The decrypted Vault index and thumbnail object URLs are cached while unlocked, so Vault search/filter/sort no longer re-decrypt every name and thumbnail per keystroke. Any vault write invalidates the cache; locking revokes every cached URL and clears the cache, and a render superseded mid-decrypt discards its thumbnails.
+- Studio preview now renders at display resolution (stage width x device pixel ratio, capped) instead of a fixed 1500 px, transforms a downscaled preview source so straighten/crop sliders do not re-scale a multi-megapixel bitmap every frame (median straighten frame about 60 ms to about 5 ms in the same test), draws preset thumbnails straight into canvases instead of 16 synchronous `toDataURL` JPEG encodes per refresh, and no longer reallocates the edit canvas backing store when its size is unchanged. Pending preview frames/timers are cancelled when the photo closes; resizing re-renders at the new display size.
+- Transitions animate transform/opacity/colour only, never paint-heavy `box-shadow`; hover lifts apply only on devices that can really hover. `prefers-reduced-motion` now removes animation and transitions entirely (not 0.01 ms) and disables hover/active/selected transform states.
+
+
+### Vault scalability and usability re-check
+
+- Split vault storage into full-record, encrypted index, and encrypted thumbnail IndexedDB stores (database v3). The grid reads only the index, decrypts names/metadata and the visible thumbnail page with bounded parallelism (8), and loads a photo ciphertext only on open/export. Existing vaults backfill one record at a time on unlock; plaintext migration remains retry-safe.
+- PIN change now verifies every record decrypts before rewriting anything, then re-encrypts one record at a time with bounded memory and preserves added dates. Encrypted backup streams records into the download; restore validates and decodes the whole backup before replacing anything, and rejects duplicate/hostile records.
+- Fixed PIN create/unlock (and Save to Library / Share) buttons staying disabled after first use: async handlers now capture their button before awaiting, because `event.currentTarget` is null after dispatch.
+- Locking also clears decrypted vault names/metadata, viewer state, and search text, and a render-generation guard prevents a stale render from repainting after lock.
+- Oversized images are rejected from container headers (PNG/JPEG/GIF/WebP) before bitmap allocation where the header is parseable; the 100 MB / 80 megapixel limits remain.
+- Added a clear Pro & Support section in Settings: free version stays complete, license-key activation with local format/checksum validation (hash-only storage), entitlement/feature-flag architecture, and disabled sponsor/crypto placeholders with no invented wallet or checkout.
+- First-run simplification: empty Library/Vault show one clear primary action and hide search/filter clutter until photos exist; no-results states explain how to recover; Settings has a visible label; PIN fields say exactly what to type; viewer Back names its destination; "Copy to Vault" no longer says "Move".
+
 ### Security and privacy
 
 - Encrypted vault photos, thumbnails, and names at rest with AES-GCM.

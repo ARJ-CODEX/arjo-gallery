@@ -2,7 +2,7 @@
    Network-first keeps installed PWAs current; the cache is an offline fallback.
    Only successful same-origin GET responses are cached. */
 
-const CACHE = "arjogallery-v4";
+const CACHE = "arjogallery-v5";
 const CORE_ASSETS = ["./", "index.html", "style.css", "app.js", "guide.js", "manifest.json"];
 const OPTIONAL_ASSETS = ["icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png", "favicon.ico", "icon.svg"];
 

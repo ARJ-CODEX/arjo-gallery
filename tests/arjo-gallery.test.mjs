@@ -282,7 +282,7 @@ test("license and documentation tell the truth", () => {
 });
 
 test("service worker is network-first, caches only successful same-origin GETs, and falls back offline", async () => {
-  assert.match(sw, /arjogallery-v4/);
+  assert.match(sw, /arjogallery-v5/);
   assert.match(sw, /response\.ok/);
   assert.match(sw, /url\.origin !== self\.location\.origin/);
 
@@ -300,7 +300,7 @@ test("service worker is network-first, caches only successful same-origin GETs, 
     fetch: async () => { throw new Error("offline"); },
     caches: {
       async open() { return cache; },
-      async keys() { return ["arjogallery-v1", "arjogallery-v4"]; },
+      async keys() { return ["arjogallery-v1", "arjogallery-v5"]; },
       async delete() { return true; },
       async match(request) { return request === "./" || request.url?.endsWith("/app.js") ? cachedResponse : undefined; },
     },
@@ -375,5 +375,171 @@ test("metadata container detection and vault backup validation are honest and st
   assert.ok(app.detectMetadataContainers(png.buffer).length >= 2);
   assert.ok(app.detectMetadataContainers(new TextEncoder().encode("RIFF1234WEBPEXIFXMP ").buffer).includes("WebP EXIF"));
   assert.throws(() => app.validateVaultBackup({ app: "ARJO Gallery", kind: "encrypted-vault-backup", version: 1, records: [] }), /PIN/);
-  assert.equal(app.validateVaultBackup({ app: "ARJO Gallery", kind: "encrypted-vault-backup", version: 1, pin: { salt: "a", encSalt: "b", hash: "c" }, records: [] }).records.length, 0);
+  assert.equal(app.validateVaultBackup({ app: "ARJO Gallery", kind: "encrypted-vault-backup", version: 1, pin: { salt: "aabbccddeeff0011", encSalt: "1122334455667788", hash: "a".repeat(64) }, records: [] }).records.length, 0);
+});
+
+test("vault grid reads the index store, never all photo ciphertext", () => {
+  assert.doesNotMatch(js, /idbGetAll\("photos"\)/);
+  assert.match(js, /idbGetAll\("vaultIndex"\)/);
+  assert.match(js, /idbGet\("vaultThumbs", photo\.id\)/);
+  assert.match(js, /createObjectStore\("vaultIndex"/);
+  assert.match(js, /createObjectStore\("vaultThumbs"/);
+  assert.match(js, /DB_VERSION = 3/);
+  assert.match(js, /ensureVaultIndex/);
+  const entry = app.vaultIndexEntry({
+    id: "x1", added: 5, name: { iv: 1 }, meta: { iv: 2 },
+    photo: { ciphertext: "SECRET-PHOTO", size: 99, type: "image/jpeg" },
+    thumb: { ciphertext: "SECRET-THUMB" },
+  });
+  assert.equal("photo" in entry, false);
+  assert.equal("thumb" in entry, false);
+  assert.equal(JSON.stringify(entry).includes("SECRET"), false);
+  assert.equal(entry.size, 99);
+});
+
+test("bounded parallel map preserves order and caps concurrency", async () => {
+  let active = 0, peak = 0;
+  const out = await app.mapLimit(Array.from({ length: 60 }, (_, i) => i), 8, async (i) => {
+    active++; peak = Math.max(peak, active);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    active--;
+    return i * 2;
+  });
+  assert.deepEqual(out, Array.from({ length: 60 }, (_, i) => i * 2));
+  assert.ok(peak <= 8 && peak > 1, `peak concurrency ${peak}`);
+  assert.deepEqual(await app.mapLimit([], 8, async () => 1), []);
+});
+
+test("image header dimensions reject hostile huge rasters before decode", () => {
+  const png = new Uint8Array(24);
+  png.set([0x89, 0x50, 0x4e, 0x47], 0);
+  const view = new DataView(png.buffer);
+  view.setUint32(16, 20000); view.setUint32(20, 20000);
+  assert.deepEqual(app.imageDimensionsFromHeader(png.buffer), { width: 20000, height: 20000 });
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8, 0x0b, 0xb8, 0x0f, 0xa0, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+  assert.deepEqual(app.imageDimensionsFromHeader(jpeg.buffer), { width: 4000, height: 3000 });
+  assert.equal(app.imageDimensionsFromHeader(new Uint8Array([1, 2, 3]).buffer), null);
+  assert.equal(app.imageDimensionsFromHeader(new Uint8Array(0).buffer), null);
+  assert.match(js, /imageDimensionsFromHeader\(header\)/);
+});
+
+test("hostile vault backups are rejected before any mutation", () => {
+  const pin = { salt: "aabbccddeeff0011", encSalt: "1122334455667788", hash: "a".repeat(64) };
+  const payload = { iv: "AAAA", ciphertext: "AAAA" };
+  const base = { app: "ARJO Gallery", kind: "encrypted-vault-backup", version: 1, pin };
+  assert.throws(() => app.validateVaultBackup({ ...base, pin: { ...pin, salt: "zz" }, records: [] }), /PIN/);
+  assert.throws(() => app.validateVaultBackup({ ...base, records: [{ id: "a", photo: payload, thumb: payload, name: payload }, { id: "a", photo: payload, thumb: payload, name: payload }] }), /duplicate/);
+  assert.throws(() => app.validateVaultBackup({ ...base, records: [{ id: "a", photo: { iv: "<script>", ciphertext: "AAAA" }, thumb: payload, name: payload }] }), /incomplete/);
+  assert.throws(() => app.validateVaultBackup({ ...base, records: [{ id: "x".repeat(200), photo: payload, thumb: payload, name: payload }] }), /incomplete/);
+  assert.match(js, /Decode every payload before mutating/);
+});
+
+test("lock clears decrypted vault state and stale renders cannot repaint", () => {
+  assert.match(js, /vault\.photos = \[\];/);
+  assert.match(js, /vault\.renderGen\+\+/);
+  assert.match(js, /gen !== vault\.renderGen/);
+  assert.match(js, /viewer\.photo = null/);
+});
+
+test("PIN change, backup, and restore stream one record at a time", () => {
+  assert.match(js, /Phase 1: verify every record decrypts/);
+  assert.match(js, /idbGetAllKeys\("photos"\)/);
+  assert.doesNotMatch(js, /rewritten\.push/);
+  assert.doesNotMatch(js, /added: 0, photo/);
+  assert.match(js, /new Blob\(parts/);
+  assert.match(js, /deleteVaultRecord\(id\)/);
+});
+
+test("async handlers capture their button before awaiting (currentTarget dies after dispatch)", () => {
+  assert.doesNotMatch(js, /setBusy\(event\.currentTarget/);
+  assert.match(js, /const button = event\.currentTarget;\s*\n\s*setBusy\(button, true, "Decrypting/);
+});
+
+test("first-run empty states: one primary action, no search clutter, clear labels", () => {
+  assert.match(html, /id="library-empty-add"/);
+  assert.match(html, /id="vault-empty-add"/);
+  assert.match(html, /⚙️ Settings/);
+  assert.match(html, /New PIN \(6–12 digits\)/);
+  assert.match(html, />Copy to Vault</);
+  assert.doesNotMatch(html, /Move copy to Vault/);
+  assert.match(js, /library-toolbar"\)\.hidden/);
+  assert.match(js, /No photos match this search or filter/);
+  assert.match(js, /Back to Library/);
+  assert.match(readme, /github\.com\/ARJ-CODEX\/arjo-gallery/);
+});
+
+test("Pro path is clear, honest, and never fakes payment", () => {
+  assert.match(html, /ARJO Gallery Pro &amp; Support/);
+  assert.match(html, /No payment is taken in this version/);
+  assert.match(html, /free version is complete/i);
+  assert.match(html, /id="pro-key"/);
+  assert.match(html, /github\.com\/ARJ-CODEX/);
+  assert.equal(app.PRO_GATEWAYS.sponsor.available, false);
+  assert.equal(app.PRO_GATEWAYS.crypto.address, null);
+  assert.ok(Object.values(app.PRO_FEATURES).every((f) => f.available === false));
+  const body = "ABCD2345";
+  const key = `ARJO-${body.slice(0,4)}-${body.slice(4)}-${app.licenseKeyChecksum(body)}`;
+  assert.equal(app.validateLicenseKey(key), true);
+  assert.equal(app.validateLicenseKey(key.toLowerCase()), true);
+  assert.equal(app.validateLicenseKey("ARJO-ABCD-2345-XXXX"), false);
+  assert.equal(app.validateLicenseKey("not-a-key"), false);
+  assert.equal(app.validateLicenseKey(""), false);
+  assert.doesNotMatch(js, /localStorage\.setItem\("ag-pro", JSON\.stringify\(\{[^}]*key:/);
+});
+
+test("grid rendering is batched, cached, and entrance motion is capped", () => {
+  // No scroll-repaint traps: fixed backgrounds and backdrop blur over a
+  // scrolling photo grid repaint the whole viewport every scroll frame.
+  assert.doesNotMatch(css, /background-attachment:\s*fixed/);
+  assert.doesNotMatch(css, /backdrop-filter/);
+  // Panels must not re-animate on every tab switch; the view transition does.
+  assert.doesNotMatch(css, /\.panel \{[^}]*animation:/s);
+  // Only the first screenful of cells animates in, with a capped stagger.
+  assert.match(css, /\.vault-cell\.cell-enter \{ animation: panel-in/);
+  assert.match(js, /CELL_ENTER_LIMIT = 24/);
+  assert.match(js, /markCellEnter\(button, index\)/);
+  // Off-screen cells skip rendering work.
+  assert.match(css, /\.vault-grid > li \{ content-visibility: auto;/);
+  // Both grids build off-DOM and swap once instead of appending cell by cell.
+  assert.equal((js.match(/createDocumentFragment/g) || []).length, 2);
+  assert.match(js, /grid\.replaceChildren\(fragment\)/);
+  // Library records and the decrypted vault index/thumbnails are cached;
+  // search/filter/selection must not re-read or re-decrypt everything.
+  assert.match(js, /library\.loaded/);
+  assert.match(js, /renderLibrary\(\{ reload: true \}\)/);
+  assert.match(js, /vault\.indexLoaded/);
+  assert.match(js, /vault\.thumbUrls/);
+  assert.match(js, /function invalidateVaultCache/);
+  // Selection toggles in place rather than rebuilding the grid.
+  assert.doesNotMatch(js, /library\.selected\.delete\(photo\.id\); renderLibrary/);
+});
+
+test("studio preview renders at display resolution without per-frame encodes", () => {
+  assert.match(js, /function previewMaxDimension/);
+  assert.match(js, /devicePixelRatio/);
+  assert.doesNotMatch(js, /transformedCanvas\(1500\)/);
+  // Straighten/crop transform a downscaled source, not the full bitmap.
+  assert.match(js, /function getPreviewSource/);
+  assert.match(js, /previewSourceBitmap !== studio\.bitmap/);
+  // Preset thumbnails are canvases drawn directly: no synchronous
+  // toDataURL JPEG encodes (16 per refresh) and no decode round-trip.
+  assert.doesNotMatch(js, /toDataURL/);
+  assert.match(js, /canvas\.preset-thumb/);
+  // The edit canvas backing store is not reallocated when size is unchanged.
+  assert.match(js, /canvas\.width !== work\.width/);
+  // Pending frames/timers are cancelled when the photo closes.
+  assert.match(js, /function cancelStudioWork/);
+  assert.match(js, /cancelStudioWork\(\);\n  studio\.bitmap/);
+});
+
+test("reduced motion disables animation and transform states completely", () => {
+  const block = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+  assert.match(block, /animation: none !important/);
+  assert.match(block, /transition: none !important/);
+  assert.match(block, /\.vault-cell:hover/);
+  assert.match(block, /transform: none !important/);
+  // Hover lifts exist only on devices that can really hover.
+  assert.match(css, /@media \(hover: hover\)/);
+  // Transitions never animate paint-heavy box-shadow.
+  assert.doesNotMatch(css, /transition:[^;]*box-shadow/);
 });

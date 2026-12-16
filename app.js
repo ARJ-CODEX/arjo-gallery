@@ -176,12 +176,86 @@ function base64ToBytes(value) {
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
+/* Bounded parallelism: decrypt/encrypt work overlaps without holding an
+   unbounded number of plaintext buffers or object URLs in memory. */
+async function mapLimit(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const runners = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+const VAULT_PARALLEL = 8;
+
+/* Read pixel dimensions from container headers before decoding, so a hostile
+   or accidental huge image is rejected without allocating a full bitmap.
+   Returns null when the header cannot be parsed; the decoder check remains. */
+function imageDimensionsFromHeader(buffer) {
+  const b = new Uint8Array(buffer || []);
+  const u16be = (o) => (b[o] << 8) | b[o + 1];
+  const u16le = (o) => b[o] | (b[o + 1] << 8);
+  const u32be = (o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  const u24le = (o) => b[o] | (b[o + 1] << 8) | (b[o + 2] << 16);
+  try {
+    if (b.length >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+      return { width: u32be(16), height: u32be(20) }; // PNG IHDR
+    }
+    if (b.length >= 10 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) {
+      return { width: u16le(6), height: u16le(8) }; // GIF logical screen
+    }
+    if (b.length >= 30 && b[0] === 0x52 && b[1] === 0x49 && b[8] === 0x57 && b[9] === 0x45) {
+      const chunk = String.fromCharCode(b[12], b[13], b[14], b[15]);
+      if (chunk === "VP8X") return { width: u24le(24) + 1, height: u24le(27) + 1 };
+      if (chunk === "VP8L" && b[20] === 0x2f) {
+        const bits = b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24);
+        return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+      }
+      if (chunk === "VP8 " && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) {
+        return { width: u16le(26) & 0x3fff, height: u16le(28) & 0x3fff };
+      }
+      return null;
+    }
+    if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+      let offset = 2;
+      while (offset + 9 < b.length) {
+        if (b[offset] !== 0xff) return null;
+        let marker = b[offset + 1];
+        while (marker === 0xff && offset + 2 < b.length) { offset++; marker = b[offset + 1]; }
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) { offset += 2; continue; }
+        const length = u16be(offset + 2);
+        if (length < 2) return null;
+        const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+        if (isSof) return { width: u16be(offset + 7), height: u16be(offset + 5) };
+        if (marker === 0xda) return null; // start of scan: no SOF found
+        offset += 2 + length;
+      }
+    }
+  } catch { return null; }
+  return null;
+}
+
 function validateVaultBackup(value) {
   if (!value || value.app !== "ARJO Gallery" || value.kind !== "encrypted-vault-backup" || value.version !== 1) throw new Error("This is not an ARJO Gallery encrypted vault backup.");
-  if (!value.pin || typeof value.pin.salt !== "string" || typeof value.pin.encSalt !== "string" || typeof value.pin.hash !== "string") throw new Error("Backup PIN material is incomplete.");
+  const hex = (v, min, max) => typeof v === "string" && v.length >= min && v.length <= max && v.length % 2 === 0 && /^[0-9a-f]+$/i.test(v);
+  if (!value.pin || !hex(value.pin.salt, 16, 128) || !hex(value.pin.encSalt, 16, 128) || !hex(value.pin.hash, 32, 128)) throw new Error("Backup PIN material is incomplete.");
   if (!Array.isArray(value.records) || value.records.length > 5000) throw new Error("Backup record list is invalid or too large.");
+  const seen = new Set();
+  const payloadOk = (payload, required) => {
+    if (!payload) return !required;
+    return typeof payload.iv === "string" && payload.iv.length <= 64 && /^[A-Za-z0-9+/=]+$/.test(payload.iv)
+      && typeof payload.ciphertext === "string" && payload.ciphertext.length <= 80 * 1024 * 1024 && /^[A-Za-z0-9+/=]+$/.test(payload.ciphertext);
+  };
   for (const record of value.records) {
-    if (!record || typeof record.id !== "string" || !record.photo || !record.thumb || !record.name) throw new Error("Backup contains an incomplete encrypted record.");
+    if (!record || typeof record.id !== "string" || !record.id || record.id.length > 128 || seen.has(record.id)
+      || !payloadOk(record.photo, true) || !payloadOk(record.thumb, true) || !payloadOk(record.name, true) || !payloadOk(record.meta, false)) {
+      throw new Error("Backup contains an incomplete or duplicate encrypted record.");
+    }
+    seen.add(record.id);
   }
   return value;
 }
@@ -208,11 +282,23 @@ function canvasToBlobChecked(canvas, type, quality) {
   });
 }
 
+const MAX_IMAGE_BYTES = 100 * 1024 * 1024;
+const MAX_IMAGE_PIXELS = 80_000_000;
 async function decodeImageBlob(blob) {
-  if (blob?.size > 100 * 1024 * 1024) throw new Error("This image file is larger than 100 MB and was not decoded.");
+  if (blob?.size > MAX_IMAGE_BYTES) throw new Error("This image file is larger than 100 MB and was not decoded.");
+  // Reject oversized rasters from the header before allocating a bitmap.
+  try {
+    const header = await blob.slice(0, 256 * 1024).arrayBuffer();
+    const dims = imageDimensionsFromHeader(header);
+    if (dims && dims.width * dims.height > MAX_IMAGE_PIXELS) {
+      throw new Error("This image is larger than 80 megapixels and was not decoded.");
+    }
+  } catch (error) {
+    if (/80 megapixels/.test(error.message || "")) throw error;
+  }
   if (typeof createImageBitmap === "function") {
     const bitmap = await createImageBitmap(blob);
-    if (bitmap.width * bitmap.height > 80_000_000) { bitmap.close?.(); throw new Error("This image is larger than 80 megapixels and was not decoded."); }
+    if (bitmap.width * bitmap.height > MAX_IMAGE_PIXELS) { bitmap.close?.(); throw new Error("This image is larger than 80 megapixels and was not decoded."); }
     return bitmap;
   }
   const url = URL.createObjectURL(blob);
@@ -221,6 +307,7 @@ async function decodeImageBlob(blob) {
     img.decoding = "async";
     img.src = url;
     await img.decode();
+    if (img.naturalWidth * img.naturalHeight > MAX_IMAGE_PIXELS) throw new Error("This image is larger than 80 megapixels and was not decoded.");
     return img;
   } finally {
     URL.revokeObjectURL(url);
@@ -302,6 +389,9 @@ function switchView(name, options = {}) {
       try { history.pushState({ view: name }, "", "#" + name); } catch {}
     }
     if (name === "vault") touchVaultActivity();
+    if (name === "library" && typeof library !== "undefined" && !library.loaded) {
+      renderLibrary().catch((error) => console.error(error));
+    }
 }
 
 function focusableElements(container) {
@@ -634,8 +724,8 @@ function getGrainTile() {
   return t;
 }
 
-function transformedCanvas(maxDim) {
-  const img = studio.bitmap;
+function transformedCanvas(maxDim, source) {
+  const img = source || studio.bitmap;
   const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
   const w = Math.max(1, Math.round(img.width * scale));
   const h = Math.max(1, Math.round(img.height * scale));
@@ -738,9 +828,14 @@ function applyOverlays(g, w, h, fx) {
 }
 
 function renderTo(canvas, work, withFx, options = {}) {
-  canvas.width = work.width;
-  canvas.height = work.height;
+  // Resizing a canvas reallocates its backing store and forces a full
+  // repaint; only do it when the dimensions actually change.
+  if (canvas.width !== work.width || canvas.height !== work.height) {
+    canvas.width = work.width;
+    canvas.height = work.height;
+  }
   const g = canvas.getContext("2d", { alpha: !options.background });
+  g.clearRect(0, 0, canvas.width, canvas.height);
   if (options.background) {
     g.fillStyle = options.background;
     g.fillRect(0, 0, canvas.width, canvas.height);
@@ -816,17 +911,65 @@ let previewWorkCache = null;
 let previewCacheKey = "";
 let studioFrame = 0;
 let thumbFrame = 0;
+let thumbIsIdle = false;
 let thumbTimer = null;
 
+function cancelStudioWork() {
+  if (studioFrame) cancelAnimationFrame(studioFrame);
+  studioFrame = 0;
+  clearTimeout(thumbTimer);
+  thumbTimer = null;
+  if (thumbFrame) {
+    if (thumbIsIdle && "cancelIdleCallback" in window) cancelIdleCallback(thumbFrame);
+    else cancelAnimationFrame(thumbFrame);
+  }
+  thumbFrame = 0;
+}
+
 function invalidatePreviewCache() {
+  // Only the transform is invalidated; the downscaled preview source is
+  // keyed by bitmap identity below and survives slider drags.
   previewWorkCache = null;
   previewCacheKey = "";
 }
 
+function previewMaxDimension() {
+  // Render the preview at display resolution, not a fixed 1500px: on a
+  // phone the canvas is ~350 CSS px wide, so 1500px meant filtering and
+  // compositing roughly 5x more pixels than can be seen, every slider frame.
+  const stage = $("canvas-stage");
+  const cssWidth = stage?.clientWidth || 0;
+  if (!cssWidth) return 1024;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  return Math.round(Math.min(1280, Math.max(640, cssWidth * dpr)) / 64) * 64;
+}
+
+let previewSource = null;
+let previewSourceKey = "";
+let previewSourceBitmap = null;
+function getPreviewSource(maxDim) {
+  // Downscale the full-resolution bitmap once per photo/size. Straighten
+  // and crop sliders invalidate the transform cache every frame; without
+  // this they re-scaled a multi-megapixel bitmap on each of those frames.
+  const key = `${maxDim}|${studio.bitmap.width}x${studio.bitmap.height}`;
+  if (!previewSource || previewSourceKey !== key || previewSourceBitmap !== studio.bitmap) {
+    const scale = Math.min(1, maxDim / Math.max(studio.bitmap.width, studio.bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(studio.bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(studio.bitmap.height * scale));
+    canvas.getContext("2d").drawImage(studio.bitmap, 0, 0, canvas.width, canvas.height);
+    previewSource = canvas;
+    previewSourceKey = key;
+    previewSourceBitmap = studio.bitmap;
+  }
+  return previewSource;
+}
+
 function getPreviewWork() {
-  const key = [studio.rotate, studio.straighten, studio.flipH, studio.flipV, studio.crop, studio.cropX, studio.cropY].join("|");
+  const maxDim = previewMaxDimension();
+  const key = [maxDim, studio.rotate, studio.straighten, studio.flipH, studio.flipV, studio.crop, studio.cropX, studio.cropY].join("|");
   if (!previewWorkCache || previewCacheKey !== key) {
-    previewWorkCache = transformedCanvas(1500);
+    previewWorkCache = transformedCanvas(maxDim, getPreviewSource(maxDim));
     previewCacheKey = key;
   }
   return previewWorkCache;
@@ -859,8 +1002,8 @@ function scheduleThumbRefresh() {
       thumbFrame = 0;
       renderPresetThumbs();
     };
-    if ("requestIdleCallback" in window) thumbFrame = requestIdleCallback(run, { timeout: 500 });
-    else thumbFrame = requestAnimationFrame(run);
+    if ("requestIdleCallback" in window) { thumbIsIdle = true; thumbFrame = requestIdleCallback(run, { timeout: 500 }); }
+    else { thumbIsIdle = false; thumbFrame = requestAnimationFrame(run); }
   }, 220);
 }
 
@@ -885,8 +1028,14 @@ function renderPresetThumbs() {
     g.drawImage(work, 0, 0);
     g.restore();
     applyOverlays(g, work.width, work.height, preset.fx || {});
-    const img = card.querySelector("img");
-    if (img) img.src = thumb.toDataURL("image/jpeg", 0.8);
+    const target = card.querySelector("canvas.preset-thumb");
+    if (target) {
+      if (target.width !== thumb.width || target.height !== thumb.height) {
+        target.width = thumb.width;
+        target.height = thumb.height;
+      }
+      target.getContext("2d").drawImage(thumb, 0, 0);
+    }
   });
 }
 
@@ -900,10 +1049,11 @@ function buildStudioUI() {
     card.dataset.preset = preset.id;
     card.setAttribute("aria-pressed", preset.id === studio.preset ? "true" : "false");
     card.setAttribute("aria-label", `Apply ${preset.name} preset`);
-    const img = document.createElement("img");
+    const img = document.createElement("canvas");
     img.className = "preset-thumb";
-    img.alt = "";
-    img.loading = "lazy";
+    img.width = 160;
+    img.height = 160;
+    img.setAttribute("aria-hidden", "true");
     const name = document.createElement("span");
     name.className = "preset-name";
     name.textContent = preset.name;
@@ -952,6 +1102,7 @@ function buildStudioUI() {
 }
 
 function closeStudioPhoto() {
+  cancelStudioWork();
   studio.bitmap?.close?.();
   studio.bitmap = null;
   studio.comparing = false;
@@ -1036,6 +1187,9 @@ async function loadStudioFile(file) {
 /* ---- studio events ---- */
 
 function bindStudioEvents() {
+  window.addEventListener("resize", () => {
+    if (studio.bitmap && !$("studio-workbench").hidden) scheduleStudioRender();
+  }, { passive: true });
   $("open-photo-btn").addEventListener("click", () => $("studio-file").click());
   $("replace-photo-btn").addEventListener("click", () => $("studio-file-2").click());
   $("studio-back-btn").addEventListener("click", closeStudioPhoto);
@@ -1127,8 +1281,8 @@ function bindStudioEvents() {
   const canvas = $("edit-canvas");
   canvas.addEventListener("pointerdown", (event) => { if (!studio.redacting) return; const r = canvas.getBoundingClientRect(); redactStart = { x: (event.clientX - r.left) / r.width, y: (event.clientY - r.top) / r.height }; canvas.setPointerCapture?.(event.pointerId); });
   canvas.addEventListener("pointerup", (event) => { if (!studio.redacting || !redactStart) return; const r = canvas.getBoundingClientRect(); const end = { x: (event.clientX - r.left) / r.width, y: (event.clientY - r.top) / r.height }; const box = { x: Math.min(redactStart.x, end.x), y: Math.min(redactStart.y, end.y), w: Math.abs(end.x - redactStart.x), h: Math.abs(end.y - redactStart.y) }; redactStart = null; if (box.w > 0.015 && box.h > 0.015) { studio.redactions.push(box); pushStudioHistory(); scheduleStudioRender(); } });
-  $("save-library-btn").addEventListener("click", async (event) => { setBusy(event.currentTarget, true, "Saving…"); try { const { blob, name } = await buildExportBlob(); await libraryAddBlob(blob, name.replace(/\.[^.]+$/, "")); toast("Saved to Library", "success"); } catch (error) { toast(error.message || "Could not save to Library.", "error"); } finally { setBusy(event.currentTarget, false); } });
-  $("share-photo-btn").addEventListener("click", async (event) => { setBusy(event.currentTarget, true, "Preparing…"); try { const { blob, name } = await buildExportBlob(); const shared = await shareBlob(blob, name); toast(shared ? "Share sheet opened." : "Sharing is unavailable here, so a clean copy was downloaded.", "success"); } catch (error) { if (error.name !== "AbortError") toast(error.message || "Could not share this photo.", "error"); } finally { setBusy(event.currentTarget, false); } });
+  $("save-library-btn").addEventListener("click", async (event) => { const button = event.currentTarget; setBusy(button, true, "Saving…"); try { const { blob, name } = await buildExportBlob(); await libraryAddBlob(blob, name.replace(/\.[^.]+$/, "")); toast("Saved to Library", "success"); } catch (error) { toast(error.message || "Could not save to Library.", "error"); } finally { setBusy(button, false); } });
+  $("share-photo-btn").addEventListener("click", async (event) => { const button = event.currentTarget; setBusy(button, true, "Preparing…"); try { const { blob, name } = await buildExportBlob(); const shared = await shareBlob(blob, name); toast(shared ? "Share sheet opened." : "Sharing is unavailable here, so a clean copy was downloaded.", "success"); } catch (error) { if (error.name !== "AbortError") toast(error.message || "Could not share this photo.", "error"); } finally { setBusy(button, false); } });
 
   $("save-vault-btn").addEventListener("click", async (event) => {
     if (!vault.unlocked || !vault.key) {
@@ -1199,15 +1353,36 @@ async function exportPhoto(event) {
 
 
 /* ================= library ================= */
-const library = { photos: [], selected: new Set(), selecting: false, shown: PAGE_SIZE, objectUrls: new Set() };
+const library = { photos: [], selected: new Set(), selecting: false, shown: PAGE_SIZE, objectUrls: new Set(), loaded: false, renderGen: 0 };
+// Entrance motion is capped to the first screenful of cells; animating all
+// 120 cells of a page at once is a guaranteed jank spike on phones.
+const CELL_ENTER_LIMIT = 24;
+const cellDateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "short" });
+function refreshAlbumSelect(select, albums) {
+  // Rebuilding <option>s on every render invalidates layout for nothing
+  // when the album list has not changed.
+  const signature = albums.join("\u0000");
+  if (select.dataset.albumSignature === signature) return;
+  select.dataset.albumSignature = signature;
+  const selected = select.value;
+  select.replaceChildren(new Option("All albums", ""), ...albums.map((album) => new Option(album, album)));
+  select.value = albums.includes(selected) ? selected : "";
+}
+function markCellEnter(button, index) {
+  if (index >= CELL_ENTER_LIMIT) return;
+  button.classList.add("cell-enter");
+  button.style.setProperty("--enter-delay", `${Math.min(index, 12) * 24}ms`);
+}
 function libraryRevokeUrls() { library.objectUrls.forEach((url) => URL.revokeObjectURL(url)); library.objectUrls.clear(); }
 async function libraryAddBlob(blob, name, meta = {}) {
   if (!(blob instanceof Blob) || !blob.type.startsWith("image/")) throw new Error("Only image files can be added to the Library.");
   const bitmap = await decodeImageBlob(blob);
-  const width = bitmap.width, height = bitmap.height; bitmap.close?.();
-  const thumb = await makeThumbBlob(blob, 360);
+  const width = bitmap.width, height = bitmap.height;
+  let thumb;
+  try { thumb = await makeThumbBlob(blob, 360, bitmap); } finally { bitmap.close?.(); }
   const record = { id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, name: sanitizeFilename(name, "photo"), added: Date.now(), modified: Date.now(), size: blob.size, type: blob.type, width, height, blob, thumb, ...normalizePhotoMeta(meta) };
   await idbPut("library", record);
+  library.loaded = false;
   return record;
 }
 async function libraryImportFiles(files) {
@@ -1218,37 +1393,71 @@ async function libraryImportFiles(files) {
     try { await libraryAddBlob(file, file.name.replace(/\.[^.]+$/, "")); ok++; }
     catch (error) { console.error(error); toast(`Could not import “${file.name}”. Storage may be full or the format is unsupported.`, "error"); break; }
   }
-  await renderLibrary();
+  await renderLibrary({ reload: true });
   if (ok) toast(`${ok} photo${ok === 1 ? "" : "s"} added to Library`, "success");
 }
 function currentLibraryPhotos() {
   return filterSortPhotos(library.photos, { query: $("library-search").value, filter: $("library-filter").value, album: $("library-album-filter").value, sort: $("library-sort").value });
 }
-async function renderLibrary() {
-  library.photos = (await idbGetAll("library").catch(() => [])).filter((photo) => photo?.id && photo.blob instanceof Blob).map((photo) => ({ ...photo, ...normalizePhotoMeta(photo) }));
-  const albumSelect = $("library-album-filter"); const selectedAlbum = albumSelect.value;
-  const albums = cleanStringList(library.photos.flatMap((photo) => photo.albums), 200);
-  albumSelect.replaceChildren(new Option("All albums", ""), ...albums.map((album) => new Option(album, album)));
-  albumSelect.value = albums.includes(selectedAlbum) ? selectedAlbum : "";
+async function renderLibrary(options = {}) {
+  const gen = ++library.renderGen;
+  // Records (including full photo blobs) are cached after the first load.
+  // Search, filter, sort, and "Show more" re-render from the cache instead
+  // of re-reading every blob from IndexedDB on each keystroke; mutations
+  // pass { reload: true } or clear library.loaded.
+  if (options.reload || !library.loaded) {
+    const records = (await idbGetAll("library").catch(() => [])).filter((photo) => photo?.id && photo.blob instanceof Blob).map((photo) => ({ ...photo, ...normalizePhotoMeta(photo) }));
+    if (gen !== library.renderGen) return; // a newer render superseded this one
+    library.photos = records;
+    library.loaded = true;
+  }
+  refreshAlbumSelect($("library-album-filter"), cleanStringList(library.photos.flatMap((photo) => photo.albums), 200));
   const photos = currentLibraryPhotos();
-  const grid = $("library-grid"); libraryRevokeUrls(); grid.replaceChildren();
-  document.body.dataset.density = localStorage.getItem("ag-density") || "comfortable";
-  for (const photo of photos.slice(0, library.shown)) {
+  const grid = $("library-grid"); libraryRevokeUrls();
+  const density = localStorage.getItem("ag-density") || "comfortable";
+  if (document.body.dataset.density !== density) document.body.dataset.density = density;
+  // Build off-DOM and swap once: appending 120 cells one by one to the live
+  // grid forces repeated layout of the whole page.
+  const fragment = document.createDocumentFragment();
+  photos.slice(0, library.shown).forEach((photo, index) => {
     const li = document.createElement("li");
     const button = document.createElement("button"); button.type = "button"; button.className = "vault-cell library-cell" + (library.selected.has(photo.id) ? " selected" : "");
+    button.dataset.photoId = photo.id;
+    button.dataset.photoName = photo.name;
+    markCellEnter(button, index);
     button.setAttribute("aria-label", `${library.selecting ? "Select" : "Open"} ${photo.name}`);
     button.setAttribute("aria-pressed", String(library.selected.has(photo.id)));
-    const img = document.createElement("img"); const url = URL.createObjectURL(photo.thumb || photo.blob); library.objectUrls.add(url); img.src = url; img.alt = ""; img.loading = "lazy"; img.decoding = "async";
+    const img = document.createElement("img"); const url = URL.createObjectURL(photo.thumb || photo.blob); library.objectUrls.add(url); img.src = url; img.alt = ""; img.width = 360; img.height = 360;
+    // First screenful loads eagerly; the rest stays lazy and low priority.
+    img.loading = index < 12 ? "eager" : "lazy"; img.decoding = "async";
+    if (index >= 12) img.fetchPriority = "low";
     const label = document.createElement("span"); label.className = "cell-name"; label.textContent = `${photo.favorite ? "★ " : ""}${photo.name}`;
-    const date = document.createElement("span"); date.className = "cell-date"; date.textContent = new Date(photo.added || Date.now()).toLocaleDateString();
+    const date = document.createElement("span"); date.className = "cell-date"; date.textContent = cellDateFormat.format(photo.added || Date.now());
     button.append(img, label, date);
     button.addEventListener("click", () => {
-      if (library.selecting) { library.selected.has(photo.id) ? library.selected.delete(photo.id) : library.selected.add(photo.id); renderLibrary(); }
-      else openPhotoViewer("library", photo, photos);
+      if (library.selecting) {
+        // Toggle in place: a full re-render here rebuilt the entire grid,
+        // recreated every object URL, and replayed every entrance animation.
+        const selected = !library.selected.has(photo.id);
+        if (selected) library.selected.add(photo.id); else library.selected.delete(photo.id);
+        button.classList.toggle("selected", selected);
+        button.setAttribute("aria-pressed", String(selected));
+        $("library-selected-count").textContent = `${library.selected.size} selected`;
+      } else openPhotoViewer("library", photo, photos);
     });
-    li.appendChild(button); grid.appendChild(li);
-  }
+    li.appendChild(button); fragment.appendChild(li);
+  });
+  grid.replaceChildren(fragment);
   $("library-empty").hidden = photos.length > 0;
+  if (photos.length === 0) {
+    $("library-empty-text").textContent = library.photos.length === 0
+      ? "Start here: add your first photos. They stay on this device — organize, edit, favorite, and export them offline."
+      : "No photos match this search or filter. Clear the search or choose All photos.";
+    $("library-empty-add").hidden = library.photos.length > 0;
+  }
+  const libraryToolsHidden = library.photos.length === 0;
+  $("library-toolbar").hidden = libraryToolsHidden;
+  $("library-toolbar-actions").hidden = libraryToolsHidden;
   $("library-count").textContent = `${photos.length} photo${photos.length === 1 ? "" : "s"}`;
   $("library-more-btn").hidden = photos.length <= library.shown;
   $("library-selection-bar").hidden = !library.selecting;
@@ -1256,7 +1465,7 @@ async function renderLibrary() {
 }
 async function updateLibraryPhotos(ids, updater) {
   for (const id of ids) { const record = await idbGet("library", id); if (record) await idbPut("library", { ...record, ...updater(record), modified: Date.now() }); }
-  await renderLibrary();
+  await renderLibrary({ reload: true });
 }
 async function libraryBatch(action) {
   const ids = [...library.selected];
@@ -1266,7 +1475,7 @@ async function libraryBatch(action) {
   else if (action === "archive") await updateLibraryPhotos(ids, (r) => ({ archived: !r.archived, trashed: false }));
   else if (action === "trash") await updateLibraryPhotos(ids, (r) => ({ trashed: !r.trashed }));
   else if (action === "album") { const album = prompt("Album name"); if (album?.trim()) await updateLibraryPhotos(ids, (r) => ({ albums: cleanStringList([...(r.albums || []), album.trim()]) })); }
-  else if (action === "delete") { if (!confirm(`Delete ${ids.length} photo(s) forever? This cannot be undone.`)) return; for (const id of ids) await idbDelete("library", id); library.selected.clear(); await renderLibrary(); }
+  else if (action === "delete") { if (!confirm(`Delete ${ids.length} photo(s) forever? This cannot be undone.`)) return; for (const id of ids) await idbDelete("library", id); library.selected.clear(); await renderLibrary({ reload: true }); }
   else if (action === "export" || action === "share") {
     const files = [];
     for (const record of records) { const cleaned = await reencodeImageBlob(record.blob, { preferredType: record.type === "image/png" ? "image/png" : "image/jpeg", quality: 0.92, background: "#ffffff" }); files.push(new File([cleaned.blob], withCorrectExtension(record.name + "-clean", cleaned.blob.type), { type: cleaned.blob.type })); }
@@ -1281,6 +1490,7 @@ async function libraryBatch(action) {
 }
 function bindLibraryEvents() {
   $("library-add-btn").addEventListener("click", () => $("library-file").click());
+  $("library-empty-add").addEventListener("click", () => $("library-file").click());
   $("library-camera-btn").addEventListener("click", () => $("library-camera-file").click());
   $("library-file").addEventListener("change", (event) => { libraryImportFiles(event.target.files); event.target.value = ""; });
   $("library-camera-file").addEventListener("change", (event) => { libraryImportFiles(event.target.files); event.target.value = ""; });
@@ -1288,7 +1498,20 @@ function bindLibraryEvents() {
   $("library-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { library.shown = PAGE_SIZE; renderLibrary(); }, 160); });
   ["library-filter", "library-album-filter", "library-sort"].forEach((id) => $(id).addEventListener("change", () => { library.shown = PAGE_SIZE; renderLibrary(); }));
   $("library-more-btn").addEventListener("click", () => { library.shown += PAGE_SIZE; renderLibrary(); });
-  $("library-select-btn").addEventListener("click", (event) => { library.selecting = !library.selecting; if (!library.selecting) library.selected.clear(); event.currentTarget.setAttribute("aria-pressed", String(library.selecting)); renderLibrary(); });
+  $("library-select-btn").addEventListener("click", (event) => {
+    library.selecting = !library.selecting;
+    if (!library.selecting) library.selected.clear();
+    event.currentTarget.setAttribute("aria-pressed", String(library.selecting));
+    // Update labels/selection in place instead of rebuilding the grid.
+    document.querySelectorAll("#library-grid .library-cell").forEach((cell) => {
+      const selected = library.selected.has(cell.dataset.photoId);
+      cell.classList.toggle("selected", selected);
+      cell.setAttribute("aria-pressed", String(selected));
+      cell.setAttribute("aria-label", `${library.selecting ? "Select" : "Open"} ${cell.dataset.photoName || "photo"}`);
+    });
+    $("library-selection-bar").hidden = !library.selecting;
+    $("library-selected-count").textContent = `${library.selected.size} selected`;
+  });
   $("library-new-album-btn").addEventListener("click", async () => { const album = prompt("New album name"); if (!album?.trim()) return; if (!library.selected.size) { toast("Select photos, then choose Album to add them.", "error"); return; } await updateLibraryPhotos([...library.selected], (r) => ({ albums: cleanStringList([...(r.albums || []), album.trim()]) })); });
   document.querySelectorAll("[data-library-batch]").forEach((button) => button.addEventListener("click", () => libraryBatch(button.dataset.libraryBatch).catch((error) => { if (error.name !== "AbortError") toast(error.message || "Batch action failed.", "error"); })));
   const zone = $("library-dropzone");
@@ -1300,7 +1523,7 @@ function bindLibraryEvents() {
 /* ================= vault ================= */
 
 const DB_NAME = "arjogallery";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 let dbPromise = null;
 
 function openDB() {
@@ -1312,6 +1535,11 @@ function openDB() {
       if (!db.objectStoreNames.contains("photos")) db.createObjectStore("photos", { keyPath: "id" });
       if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv", { keyPath: "k" });
       if (!db.objectStoreNames.contains("library")) db.createObjectStore("library", { keyPath: "id" });
+      // v3: vault index/thumbnail stores keep grid rendering from loading
+      // every photo ciphertext. "photos" remains the full-record store and
+      // the migration source, so existing vaults upgrade in place.
+      if (!db.objectStoreNames.contains("vaultIndex")) db.createObjectStore("vaultIndex", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("vaultThumbs")) db.createObjectStore("vaultThumbs", { keyPath: "id" });
     };
     req.onsuccess = () => {
       const db = req.result;
@@ -1350,6 +1578,84 @@ const idbPut = (store, value) => idbRequest(store, "readwrite", (objectStore) =>
 const idbGetAll = async (store) => (await idbRequest(store, "readonly", (objectStore) => objectStore.getAll())) || [];
 const idbGet = (store, key) => idbRequest(store, "readonly", (objectStore) => objectStore.get(key));
 const idbDelete = (store, key) => idbRequest(store, "readwrite", (objectStore) => objectStore.delete(key));
+const idbGetAllKeys = async (store) => (await idbRequest(store, "readonly", (objectStore) => objectStore.getAllKeys())) || [];
+/* One transaction across stores: a vault record, its index entry, and its
+   thumbnail appear or disappear together, never half-written. */
+async function idbWriteStores(writes) {
+  const db = await openDB();
+  const stores = [...new Set(writes.map((write) => write.store))];
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(stores, "readwrite");
+    for (const write of writes) {
+      const objectStore = tx.objectStore(write.store);
+      if (write.delete !== undefined) objectStore.delete(write.delete);
+      else objectStore.put(write.value);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error("Vault storage transaction was aborted."));
+  });
+}
+/* Index entries carry only encrypted name/meta plus sizes: no photo or
+   thumbnail ciphertext, so listing/searching never loads originals. */
+function vaultIndexEntry(record) {
+  return {
+    id: record.id,
+    added: record.added || 0,
+    version: 2,
+    encrypted: true,
+    name: record.name,
+    meta: record.meta || null,
+    size: record.photo?.size || 0,
+    type: record.photo?.type || "application/octet-stream",
+  };
+}
+function vaultThumbEntry(record) {
+  return { id: record.id, thumb: record.thumb };
+}
+async function putVaultRecord(record) {
+  invalidateVaultCache(record.id);
+  await idbWriteStores([
+    { store: "photos", value: record },
+    { store: "vaultIndex", value: vaultIndexEntry(record) },
+    { store: "vaultThumbs", value: vaultThumbEntry(record) },
+  ]);
+}
+async function deleteVaultRecord(id) {
+  invalidateVaultCache(id);
+  await idbWriteStores([
+    { store: "photos", delete: id },
+    { store: "vaultIndex", delete: id },
+    { store: "vaultThumbs", delete: id },
+  ]);
+}
+/* Backfill index/thumbnail stores for pre-v3 vaults one record at a time
+   (keys first), and drop stale index entries. Photo ciphertext is read
+   only for records that are not indexed yet, never all at once. */
+async function ensureVaultIndex() {
+  const [photoIds, indexIds, thumbIds] = await Promise.all([
+    idbGetAllKeys("photos"), idbGetAllKeys("vaultIndex"), idbGetAllKeys("vaultThumbs"),
+  ]);
+  const indexed = new Set(indexIds);
+  const thumbed = new Set(thumbIds);
+  const photoIdSet = new Set(photoIds);
+  for (const id of photoIds) {
+    if (indexed.has(id) && thumbed.has(id)) continue;
+    const record = await idbGet("photos", id);
+    if (!record?.encrypted) continue; // plaintext legacy: migration handles it
+    await idbWriteStores([
+      { store: "vaultIndex", value: vaultIndexEntry(record) },
+      { store: "vaultThumbs", value: vaultThumbEntry(record) },
+    ]);
+  }
+  const stale = [...new Set([...indexIds, ...thumbIds])].filter((id) => !photoIdSet.has(id));
+  if (stale.length) {
+    await idbWriteStores(stale.flatMap((id) => [
+      { store: "vaultIndex", delete: id },
+      { store: "vaultThumbs", delete: id },
+    ]));
+  }
+}
 
 async function derivePinBits(pin, saltHex, iterations = VAULT_KDF_ITERATIONS) {
   const material = await crypto.subtle.importKey(
@@ -1455,22 +1761,22 @@ function dataUrlToBlob(dataUrl) {
   return new Blob([bytes], { type });
 }
 
-async function makeThumbBlob(blob, maxDim = 240) {
-  const bitmap = await decodeImageBlob(blob);
+async function makeThumbBlob(blob, maxDim = 240, existingBitmap = null) {
+  const bitmap = existingBitmap || await decodeImageBlob(blob);
   try {
     const dims = cappedDimensions(bitmap.width, bitmap.height, maxDim);
     const canvas = document.createElement("canvas");
     canvas.width = dims.width;
     canvas.height = dims.height;
     const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = "#0B0B0F"; // glossy black behind transparent thumbnails, never white
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     return canvasToBlobChecked(canvas, "image/jpeg", 0.78);
   } finally {
-    bitmap.close?.();
+    if (!existingBitmap) bitmap.close?.();
   }
 }
 
@@ -1484,7 +1790,20 @@ const vault = {
   photos: [],
   shown: PAGE_SIZE,
   migrating: false,
+  renderGen: 0,
+  indexLoaded: false,
+  thumbUrls: new Map(),
 };
+
+// Any vault write invalidates the decrypted index cache; thumbnail object
+// URLs are dropped per record and all of them on lock.
+function invalidateVaultCache(id) {
+  vault.indexLoaded = false;
+  if (id && vault.thumbUrls.has(id)) {
+    URL.revokeObjectURL(vault.thumbUrls.get(id));
+    vault.thumbUrls.delete(id);
+  }
+}
 
 function trackObjectUrl(url) {
   vault.objectUrls.add(url);
@@ -1555,19 +1874,32 @@ async function encryptedRecordFromPlaintext(record, key) {
 }
 
 async function migratePlaintextVaultRecords(key, deps = {}) {
-  const getAll = deps.getAll || idbGetAll;
-  const put = deps.put || idbPut;
+  const getAll = deps.getAll || null;
+  const put = deps.put || null;
   if (vault.migrating) return { migrated: 0, failed: 0 };
   vault.migrating = true;
   let migrated = 0;
   let failed = 0;
   try {
-    const records = await getAll("photos");
+    // Stream by key so a large legacy vault never loads every photo at once.
+    // Injected deps (tests) may still supply an in-memory record list.
+    let records;
+    if (getAll) {
+      records = await getAll("photos");
+    } else {
+      records = [];
+      for (const id of await idbGetAllKeys("photos")) {
+        const record = await idbGet("photos", id);
+        if (record && !(record.encrypted && record.version === 2)) records.push(record);
+        else if (record) records.push({ id: record.id, encrypted: true, version: 2 });
+      }
+    }
     for (const record of records) {
       if (record.encrypted && record.version === 2) continue;
       try {
         const encrypted = await encryptedRecordFromPlaintext(record, key);
-        await put("photos", encrypted);
+        if (put) await put("photos", encrypted);
+        else await putVaultRecord(encrypted);
         migrated++;
       } catch (error) {
         // Leave the original record untouched. A later unlock can retry.
@@ -1598,7 +1930,8 @@ function bindVaultEvents() {
       vaultMsg("PINs don't match — try again.", "err");
       return;
     }
-    setBusy(event.currentTarget, true, "Creating…");
+    const button = event.currentTarget;
+    setBusy(button, true, "Creating…");
     try {
       const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
       const encSalt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
@@ -1613,7 +1946,7 @@ function bindVaultEvents() {
       console.error(error);
       vaultMsg("Could not create the vault on this device.", "err");
     } finally {
-      setBusy(event.currentTarget, false);
+      setBusy(button, false);
     }
   });
 
@@ -1623,7 +1956,8 @@ function bindVaultEvents() {
       vaultMsg("Enter your PIN.", "err");
       return;
     }
-    setBusy(event.currentTarget, true, "Decrypting…");
+    const button = event.currentTarget;
+    setBusy(button, true, "Decrypting…");
     try {
       let record = await idbGet("kv", "pin");
       if (!record) {
@@ -1670,7 +2004,7 @@ function bindVaultEvents() {
       console.error(error);
       vaultMsg("Could not unlock the vault. Your stored photos were not changed.", "err");
     } finally {
-      setBusy(event.currentTarget, false);
+      setBusy(button, false);
     }
   });
 
@@ -1682,6 +2016,7 @@ function bindVaultEvents() {
   });
 
   $("vault-add-btn").addEventListener("click", () => $("vault-file").click());
+  $("vault-empty-add").addEventListener("click", () => $("vault-file").click());
   $("vault-file").addEventListener("change", async (event) => {
     const files = [...event.target.files].filter((file) => file.type.startsWith("image/"));
     event.target.value = "";
@@ -1754,6 +2089,7 @@ async function unlockVault(pin, pinRecord) {
   vault.unlocked = true;
   vault.lastActive = Date.now();
   const migration = await migratePlaintextVaultRecords(vault.key);
+  await ensureVaultIndex();
   $("vault-setup").hidden = true;
   $("vault-unlock").hidden = true;
   $("vault-gate").hidden = true;
@@ -1788,6 +2124,13 @@ function clearViewerImage() {
 function lockVault(msg) {
   vault.unlocked = false;
   vault.key = null;
+  vault.renderGen++;
+  vault.photos = [];
+  vault.indexLoaded = false;
+  vault.thumbUrls.clear(); // URLs themselves are revoked just below
+  if (viewer.source === "vault") { viewer.photo = null; viewer.list = []; }
+  const search = $("vault-search");
+  if (search) search.value = "";
   revokeTrackedObjectUrls();
   $("vault-grid").replaceChildren();
   $("vault-count").textContent = "0 photos";
@@ -1806,6 +2149,7 @@ async function vaultAddBlob(blob, name) {
   if (!(blob instanceof Blob) || !blob.type.startsWith("image/")) {
     throw new Error("Only image files can be added to the Vault.");
   }
+  if (blob.size > MAX_IMAGE_BYTES) throw new Error("This image file is larger than 100 MB and was not added to the Vault.");
   const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
   const thumbBlob = await makeThumbBlob(blob);
   const [photo, thumb, encryptedName, meta] = await Promise.all([
@@ -1814,7 +2158,7 @@ async function vaultAddBlob(blob, name) {
     encryptText(vault.key, sanitizeFilename(name, "photo"), `name:${id}`),
     encryptText(vault.key, JSON.stringify({ ...normalizePhotoMeta(), added: Date.now() }), `meta:${id}`),
   ]);
-  await idbPut("photos", {
+  await putVaultRecord({
     id,
     added: Date.now(),
     version: 2,
@@ -1836,53 +2180,105 @@ async function decryptRecordMeta(record) {
   try { const parsed = JSON.parse(await decryptText(vault.key, record.meta, `meta:${record.id}`)); return { ...normalizePhotoMeta(parsed), added: Number(parsed.added) || record.added || 0 }; }
   catch { return normalizePhotoMeta(); }
 }
-async function saveVaultMeta(record, meta) {
+async function saveVaultMeta(recordOrId, meta) {
   const clean = normalizePhotoMeta(meta);
-  const updated = { ...record, meta: await encryptText(vault.key, JSON.stringify(clean), `meta:${record.id}`) };
-  await idbPut("photos", updated);
-  return { ...updated, name: await decryptRecordName(record), meta: clean, size: record.photo?.size || 0 };
+  const id = typeof recordOrId === "string" ? recordOrId : recordOrId.id;
+  const record = await idbGet("photos", id);
+  if (!record?.encrypted) throw new Error("Vault photo was not found.");
+  invalidateVaultCache(id);
+  const updated = { ...record, meta: await encryptText(vault.key, JSON.stringify(clean), `meta:${id}`) };
+  await idbWriteStores([
+    { store: "photos", value: updated },
+    { store: "vaultIndex", value: vaultIndexEntry(updated) },
+  ]);
+  return { ...vaultIndexEntry(updated), name: await decryptRecordName(updated), meta: clean };
 }
 async function renderVaultGrid() {
   const grid = $("vault-grid");
-  revokeTrackedObjectUrls(); grid.replaceChildren();
-  if (!vault.unlocked || !vault.key) return;
-  const records = await idbGetAll("photos");
-  vault.photos = [];
-  for (const record of records) {
-    const meta = await decryptRecordMeta(record); vault.photos.push({ ...record, added: meta.added || record.added, name: await decryptRecordName(record), meta, size: record.photo?.size || record.blob?.size || 0 });
+  const gen = ++vault.renderGen;
+  if (!vault.unlocked || !vault.key) { grid.replaceChildren(); return; }
+  // The decrypted index and thumbnail object URLs are cached while unlocked.
+  // Search, filter, sort, and "Show more" used to re-read the index,
+  // re-decrypt every name/meta, and re-decrypt the whole page of thumbnails
+  // on each keystroke; now only a vault write or lock invalidates the cache.
+  if (!vault.indexLoaded) {
+    // Index store only: encrypted name/meta + sizes. Photo and thumbnail
+    // ciphertext stay in their stores until a page or a photo is opened.
+    const entries = (await idbGetAll("vaultIndex")).filter((entry) => entry?.id && entry.encrypted);
+    if (gen !== vault.renderGen || !vault.unlocked) return;
+    const photos = await mapLimit(entries, VAULT_PARALLEL, async (entry) => {
+      const [meta, name] = await Promise.all([decryptRecordMeta(entry), decryptRecordName(entry)]);
+      return { ...entry, added: meta.added || entry.added, name, meta, size: entry.size || 0 };
+    });
+    if (gen !== vault.renderGen || !vault.unlocked) { vault.photos = []; return; }
+    vault.photos = photos;
+    vault.indexLoaded = true;
   }
-  const albumSelect = $("vault-album-filter"); const selectedAlbum = albumSelect.value;
-  const albums = cleanStringList(vault.photos.flatMap((photo) => photo.meta.albums), 200);
-  albumSelect.replaceChildren(new Option("All albums", ""), ...albums.map((album) => new Option(album, album)));
-  albumSelect.value = albums.includes(selectedAlbum) ? selectedAlbum : "";
+  const albumSelect = $("vault-album-filter");
+  refreshAlbumSelect(albumSelect, cleanStringList(vault.photos.flatMap((photo) => photo.meta.albums), 200));
   const photos = filterSortPhotos(vault.photos, { query: $("vault-search").value, filter: $("vault-filter").value, album: albumSelect.value, sort: $("vault-sort").value, includeHidden: true });
-  let rendered = 0;
   const pagePhotos = photos.slice(0, vault.shown);
-  const thumbResults = await Promise.allSettled(pagePhotos.map(async (photo) => photo.encrypted ? decryptBlob(vault.key, photo.thumb, `thumb:${photo.id}`) : typeof photo.thumb === "string" ? dataUrlToBlob(photo.thumb) : photo.thumb));
-  for (let index = 0; index < pagePhotos.length; index++) {
-    const photo = pagePhotos[index];
-    try {
-      if (thumbResults[index].status !== "fulfilled") throw thumbResults[index].reason;
-      const thumbBlob = thumbResults[index].value;
-      const li = document.createElement("li");
-      const button = document.createElement("button"); button.type = "button"; button.className = "vault-cell";
-      button.setAttribute("aria-label", `Open vault photo ${photo.name}`);
-      const img = document.createElement("img"); img.src = trackObjectUrl(URL.createObjectURL(thumbBlob)); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
-      const label = document.createElement("span"); label.className = "cell-name"; label.textContent = `${photo.meta.favorite ? "★ " : ""}${photo.name}`;
-      const date = document.createElement("span"); date.className = "cell-date"; date.textContent = new Date(photo.added || Date.now()).toLocaleDateString();
-      button.append(img, label, date);
-      button.addEventListener("click", () => openPhotoViewer("vault", photo, photos));
-      li.appendChild(button); grid.appendChild(li); rendered++;
-    } catch (error) { console.error("Could not decrypt a vault thumbnail", error); }
+  // Fetch and decrypt only thumbnails that are not already cached, with
+  // bounded parallelism so a 120-photo page cannot spike memory.
+  const missing = pagePhotos.filter((photo) => !vault.thumbUrls.has(photo.id));
+  if (missing.length) {
+    const thumbResults = await mapLimit(missing, VAULT_PARALLEL, async (photo) => {
+      try {
+        const entry = await idbGet("vaultThumbs", photo.id);
+        if (!entry?.thumb) throw new Error("Vault thumbnail is missing.");
+        return { id: photo.id, url: trackObjectUrl(URL.createObjectURL(await decryptBlob(vault.key, entry.thumb, `thumb:${photo.id}`))) };
+      } catch (reason) {
+        console.error("Could not decrypt a vault thumbnail", reason);
+        return { id: photo.id, url: null };
+      }
+    });
+    if (gen !== vault.renderGen || !vault.unlocked) {
+      // Superseded or locked mid-decrypt: do not keep decrypted thumbnails.
+      thumbResults.forEach(({ url }) => { if (url) { URL.revokeObjectURL(url); vault.objectUrls.delete(url); } });
+      return;
+    }
+    thumbResults.forEach(({ id, url }) => { if (url) vault.thumbUrls.set(id, url); });
   }
+  let rendered = 0;
+  const fragment = document.createDocumentFragment();
+  pagePhotos.forEach((photo, index) => {
+    const url = vault.thumbUrls.get(photo.id);
+    if (!url) return;
+    const li = document.createElement("li");
+    const button = document.createElement("button"); button.type = "button"; button.className = "vault-cell";
+    markCellEnter(button, index);
+    button.setAttribute("aria-label", `Open vault photo ${photo.name}`);
+    const img = document.createElement("img"); img.src = url; img.alt = ""; img.width = 360; img.height = 360;
+    img.loading = index < 12 ? "eager" : "lazy"; img.decoding = "async";
+    if (index >= 12) img.fetchPriority = "low";
+    const label = document.createElement("span"); label.className = "cell-name"; label.textContent = `${photo.meta.favorite ? "★ " : ""}${photo.name}`;
+    const date = document.createElement("span"); date.className = "cell-date"; date.textContent = cellDateFormat.format(photo.added || Date.now());
+    button.append(img, label, date);
+    button.addEventListener("click", () => openPhotoViewer("vault", photo, photos));
+    li.appendChild(button); fragment.appendChild(li); rendered++;
+  });
+  grid.replaceChildren(fragment);
   $("vault-empty").hidden = photos.length > 0;
+  if (photos.length === 0) {
+    $("vault-empty-text").textContent = vault.photos.length === 0
+      ? "Your vault is ready. Add photos and they are encrypted on this device. Only your PIN can open them."
+      : "No vault photos match this search or filter. Clear the search or choose All photos.";
+    $("vault-empty-add").hidden = vault.photos.length > 0;
+  }
+  $("vault-toolbar").hidden = vault.photos.length === 0;
   $("vault-count").textContent = `${photos.length} photo${photos.length === 1 ? "" : "s"}`;
   $("vault-more-btn").hidden = photos.length <= vault.shown;
-  if (rendered !== Math.min(photos.length, vault.shown)) toast("Some vault photos could not be decrypted and were left untouched.", "error");
+  if (rendered !== pagePhotos.length) toast("Some vault photos could not be decrypted and were left untouched.", "error");
 }
 const viewer = { source: "library", photo: null, list: [], objectUrl: null };
 async function viewerBlob(photo) {
-  if (viewer.source === "vault") return photo.encrypted ? decryptBlob(vault.key, photo.photo, `photo:${photo.id}`) : photo.blob;
+  if (viewer.source === "vault") {
+    if (!vault.unlocked || !vault.key) throw new Error("Unlock the Vault first.");
+    // Grid entries are index-only; load this one photo ciphertext on demand.
+    const record = photo.photo ? photo : await idbGet("photos", photo.id);
+    if (!record?.photo) throw new Error("Vault photo was not found.");
+    return decryptBlob(vault.key, record.photo, `photo:${photo.id}`);
+  }
   return photo.blob;
 }
 async function openPhotoViewer(source, photo, list = [photo]) {
@@ -1902,6 +2298,7 @@ async function openPhotoViewer(source, photo, list = [photo]) {
     const index = viewer.list.findIndex((item) => item.id === photo.id);
     $("viewer-prev-btn").disabled = index <= 0;
     $("viewer-next-btn").disabled = index < 0 || index >= viewer.list.length - 1;
+    $("viewer-back").textContent = source === "vault" ? "← Back to Vault" : "← Back to Library";
     openModal("viewer-modal"); touchVaultActivity();
   } catch (error) { console.error(error); toast("Could not open this photo.", "error"); }
 }
@@ -1922,17 +2319,17 @@ async function exportViewerPhoto(event, share = false) {
 async function deleteViewerPhoto() {
   if (!viewer.photo) return;
   if (!confirm(`Delete “${viewer.photo.name}” ${viewer.source === "vault" ? "from the vault" : "from the Library"}? This cannot be undone.`)) return;
-  await idbDelete(viewer.source === "vault" ? "photos" : "library", viewer.photo.id);
+  if (viewer.source === "vault") await deleteVaultRecord(viewer.photo.id);
+  else await idbDelete("library", viewer.photo.id);
   closeModal("viewer-modal");
-  if (viewer.source === "vault") await renderVaultGrid(); else await renderLibrary();
+  if (viewer.source === "vault") await renderVaultGrid(); else await renderLibrary({ reload: true });
   toast("Deleted", "success");
 }
 async function toggleViewerFavorite() {
   if (!viewer.photo) return;
   const meta = normalizePhotoMeta(viewer.photo.meta || viewer.photo); meta.favorite = !meta.favorite;
   if (viewer.source === "vault") {
-    const record = await idbGet("photos", viewer.photo.id);
-    viewer.photo = await saveVaultMeta(record, meta); await renderVaultGrid();
+    viewer.photo = await saveVaultMeta(viewer.photo.id, meta); await renderVaultGrid();
   } else {
     await updateLibraryPhotos([viewer.photo.id], () => ({ favorite: meta.favorite }));
     viewer.photo = { ...viewer.photo, favorite: meta.favorite };
@@ -1953,38 +2350,97 @@ async function changeVaultPin() {
   const repeat = prompt("Repeat new PIN"); if (next !== repeat) { toast("New PINs do not match.", "error"); return; }
   const pinRecord = await idbGet("kv", "pin");
   if (!timingSafeEqual(await hashPin(current, pinRecord.salt, pinRecord.verifierIterations || 150000), pinRecord.hash)) { toast("Current PIN is incorrect.", "error"); return; }
-  if (!confirm("Re-encrypt every Vault photo with the new PIN? Keep this tab open until it finishes.")) return;
+  if (!confirm("Re-encrypt every Vault photo with the new PIN? Keep this tab open until it finishes. Export an encrypted backup first for large vaults.")) return;
   const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
   const encSalt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
   const newKey = await deriveVaultKey(next, encSalt);
-  const records = await idbGetAll("photos");
-  const rewritten = [];
-  for (const record of records) {
-    if (!record.encrypted) continue;
-    const [photoBlob, thumbBlob, name, meta] = await Promise.all([decryptBlob(vault.key, record.photo, `photo:${record.id}`), decryptBlob(vault.key, record.thumb, `thumb:${record.id}`), decryptRecordName(record), decryptRecordMeta(record)]);
-    const [photo, thumb, encryptedName, encryptedMeta] = await Promise.all([encryptBlob(newKey, photoBlob, `photo:${record.id}`), encryptBlob(newKey, thumbBlob, `thumb:${record.id}`), encryptText(newKey, name, `name:${record.id}`), encryptText(newKey, JSON.stringify(meta), `meta:${record.id}`)]);
-    rewritten.push({ ...record, added: 0, photo, thumb, name: encryptedName, meta: encryptedMeta });
+  const oldKey = vault.key;
+  const ids = await idbGetAllKeys("photos");
+  try {
+    // Phase 1: verify every record decrypts with the current key, one record
+    // at a time, before anything is rewritten. A corrupt record aborts the
+    // change with the vault untouched.
+    for (const id of ids) {
+      const record = await idbGet("photos", id);
+      if (!record?.encrypted) continue;
+      await Promise.all([
+        decryptBlob(oldKey, record.photo, `photo:${id}`),
+        decryptBlob(oldKey, record.thumb, `thumb:${id}`),
+        decryptText(oldKey, record.name, `name:${id}`),
+        record.meta ? decryptText(oldKey, record.meta, `meta:${id}`) : Promise.resolve(),
+      ]);
+    }
+    // Phase 2: re-encrypt and store one record at a time (bounded memory:
+    // a single photo's plaintext plus its new ciphertext). The PIN record
+    // is replaced last, after every record uses the new key.
+    for (const id of ids) {
+      const record = await idbGet("photos", id);
+      if (!record?.encrypted) continue;
+      const [photoBlob, thumbBlob, name, meta] = await Promise.all([
+        decryptBlob(oldKey, record.photo, `photo:${id}`),
+        decryptBlob(oldKey, record.thumb, `thumb:${id}`),
+        decryptRecordName(record),
+        decryptRecordMeta(record),
+      ]);
+      const [photo, thumb, encryptedName, encryptedMeta] = await Promise.all([
+        encryptBlob(newKey, photoBlob, `photo:${id}`),
+        encryptBlob(newKey, thumbBlob, `thumb:${id}`),
+        encryptText(newKey, name, `name:${id}`),
+        encryptText(newKey, JSON.stringify(meta), `meta:${id}`),
+      ]);
+      await putVaultRecord({ id, added: record.added || meta.added || Date.now(), version: 2, encrypted: true, photo, thumb, name: encryptedName, meta: encryptedMeta });
+    }
+  } catch (error) {
+    console.error(error);
+    toast("PIN change stopped. If it stopped during re-encryption, restore your encrypted backup or keep both PINs and contact support before adding photos.", "error");
+    return;
   }
-  for (const record of rewritten) await idbPut("photos", record);
   const updatedPin = { k: "pin", salt, encSalt, hash: await hashPin(next, salt), verifierIterations: VAULT_KDF_ITERATIONS, version: 2, failedAttempts: 0, lockedUntil: 0 };
   await idbPut("kv", updatedPin);
-  vault.key = newKey; await renderVaultGrid(); toast("Vault PIN changed and photos re-encrypted", "success");
+  vault.key = newKey; vault.lastActive = Date.now();
+  await renderVaultGrid(); toast("Vault PIN changed and photos re-encrypted", "success");
 }
 async function exportVaultBackup() {
   if (!vault.unlocked) return;
   if (!confirm("Export an encrypted vault backup? Anyone with the backup can try PINs offline, so store it securely and use a long PIN.")) return;
-  const pin = await idbGet("kv", "pin"); const records = await idbGetAll("photos");
-  const backup = { app: "ARJO Gallery", kind: "encrypted-vault-backup", version: 1, exportedAt: new Date().toISOString(), pin: { salt: pin.salt, encSalt: pin.encSalt, hash: pin.hash, verifierIterations: pin.verifierIterations || 150000, version: 2 }, records: records.filter((r) => r.encrypted).map((r) => ({ id: r.id, added: r.added, version: 2, encrypted: true, photo: serializeEncryptedPayload(r.photo), thumb: serializeEncryptedPayload(r.thumb), name: serializeEncryptedPayload(r.name), meta: r.meta ? serializeEncryptedPayload(r.meta) : null })) };
-  download(new Blob([JSON.stringify(backup)], { type: "application/json" }), "arjo-gallery-vault-backup.json");
+  const pin = await idbGet("kv", "pin");
+  const ids = await idbGetAllKeys("photos");
+  // Stream records into Blob parts one at a time instead of holding every
+  // ciphertext plus one giant JSON string in memory. The finished backup
+  // file itself is still proportional to vault size (base64, about +33%).
+  const parts = [`{"app":"ARJO Gallery","kind":"encrypted-vault-backup","version":1,"exportedAt":${JSON.stringify(new Date().toISOString())},"pin":${JSON.stringify({ salt: pin.salt, encSalt: pin.encSalt, hash: pin.hash, verifierIterations: pin.verifierIterations || 150000, version: 2 })},"records":[`];
+  let first = true;
+  for (const id of ids) {
+    const record = await idbGet("photos", id);
+    if (!record?.encrypted) continue;
+    const serialized = { id: record.id, added: record.added, version: 2, encrypted: true, photo: serializeEncryptedPayload(record.photo), thumb: serializeEncryptedPayload(record.thumb), name: serializeEncryptedPayload(record.name), meta: record.meta ? serializeEncryptedPayload(record.meta) : null };
+    parts.push((first ? "" : ",") + JSON.stringify(serialized));
+    first = false;
+  }
+  parts.push("]}");
+  download(new Blob(parts, { type: "application/json" }), "arjo-gallery-vault-backup.json");
   toast("Encrypted vault backup exported", "success");
 }
 async function restoreVaultBackup(file) {
+  if (file.size > 512 * 1024 * 1024) throw new Error("Backup file is larger than 512 MB and was not restored.");
   const backup = validateVaultBackup(JSON.parse(await file.text()));
+  // Decode every payload before mutating anything, so a hostile or corrupt
+  // backup cannot leave a half-replaced vault.
+  const records = backup.records.map((record) => ({
+    id: record.id,
+    added: Number(record.added) || Date.now(),
+    version: 2,
+    encrypted: true,
+    photo: deserializeEncryptedPayload(record.photo),
+    thumb: deserializeEncryptedPayload(record.thumb),
+    name: deserializeEncryptedPayload(record.name),
+    meta: record.meta ? deserializeEncryptedPayload(record.meta) : null,
+  }));
   const existing = await idbGet("kv", "pin");
   if (existing && !confirm("Replace the current vault PIN material and encrypted records with this backup? Export the current vault first if needed.")) return;
-  await idbPut("kv", { k: "pin", ...backup.pin, failedAttempts: 0, lockedUntil: 0 });
-  for (const old of await idbGetAll("photos")) await idbDelete("photos", old.id);
-  for (const record of backup.records) await idbPut("photos", { id: record.id, added: record.added || Date.now(), version: 2, encrypted: true, photo: deserializeEncryptedPayload(record.photo), thumb: deserializeEncryptedPayload(record.thumb), name: deserializeEncryptedPayload(record.name), meta: record.meta ? deserializeEncryptedPayload(record.meta) : null });
+  for (const id of await idbGetAllKeys("photos")) await deleteVaultRecord(id);
+  for (const record of records) await putVaultRecord(record);
+  await idbPut("kv", { k: "pin", salt: backup.pin.salt, encSalt: backup.pin.encSalt, hash: backup.pin.hash, verifierIterations: Number(backup.pin.verifierIterations) || 150000, version: 2, failedAttempts: 0, lockedUntil: 0 });
   lockVault("Backup restored. Unlock with the backup PIN.");
   toast("Encrypted vault backup restored", "success");
 }
@@ -2044,6 +2500,93 @@ async function showExif(files) {
   list.hidden = false;
   $("exif-clean").hidden = anyGps || anyRows;
   $("exif-export-row").hidden = false;
+}
+
+/* ================= Pro / support entitlements =================
+   Architecture only, honest by design: the free app is complete, no payment
+   is taken here, and no wallet/checkout is invented. Future Pro features
+   check isProFeatureEnabled(); sponsor/crypto gateways plug into
+   PRO_GATEWAYS once the owner supplies real public payment details. */
+const PRO_FEATURES = Object.freeze({
+  // Planned supporter features. None of today's free features are gated.
+  priorityPresets: { tier: "pro", available: false },
+  batchVaultExport: { tier: "pro", available: false },
+  supporterBadge: { tier: "pro", available: false },
+});
+const PRO_GATEWAYS = Object.freeze({
+  sponsor: { available: false, url: null },
+  crypto: { available: false, address: null },
+});
+function proEntitlement() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("ag-pro") || "null");
+    if (parsed && parsed.status === "active" && typeof parsed.keyHash === "string") return parsed;
+  } catch {}
+  return { status: "free" };
+}
+function isProFeatureEnabled(featureId) {
+  const feature = PRO_FEATURES[featureId];
+  if (!feature) return false;
+  if (feature.tier === "free") return true;
+  return feature.available && proEntitlement().status === "active";
+}
+/* License keys: ARJO-XXXX-XXXX-CCCC where CCCC is a checksum of the first
+   8 characters. This validates format/integrity locally only; it is not a
+   payment or server verification, and the UI says so. */
+function licenseKeyChecksum(body) {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let hash = 0x811c9dc5;
+  for (const ch of body) { hash ^= ch.charCodeAt(0); hash = Math.imul(hash, 0x01000193) >>> 0; }
+  let out = "";
+  for (let i = 0; i < 4; i++) { out += alphabet[hash % alphabet.length]; hash = Math.floor(hash / alphabet.length) + i * 7; }
+  return out;
+}
+function validateLicenseKey(value) {
+  const match = /^ARJO-([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})$/.exec(String(value || "").trim().toUpperCase());
+  if (!match) return false;
+  return licenseKeyChecksum(match[1] + match[2]) === match[3];
+}
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return bytesToHex(new Uint8Array(digest));
+}
+function renderProStatus() {
+  const entitlement = proEntitlement();
+  const status = $("pro-status");
+  if (!status) return;
+  status.textContent = entitlement.status === "active" ? "Pro key active on this device" : "Free";
+  $("pro-remove-btn").hidden = entitlement.status !== "active";
+}
+function bindProEvents() {
+  renderProStatus();
+  $("pro-activate-btn").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const key = $("pro-key").value.trim().toUpperCase();
+    const msg = $("pro-msg");
+    if (!validateLicenseKey(key)) {
+      msg.textContent = "That key does not look valid. Check it and try again — nothing was charged or changed.";
+      msg.className = "insight err";
+      return;
+    }
+    setBusy(button, true, "Activating…");
+    try {
+      // Store only a hash of the key, never the key itself.
+      localStorage.setItem("ag-pro", JSON.stringify({ status: "active", keyHash: await sha256Hex(key), activatedAt: Date.now() }));
+      $("pro-key").value = "";
+      renderProStatus();
+      msg.textContent = "Pro key activated on this device. Thank you for supporting A.R.J.";
+      msg.className = "insight ok";
+    } catch {
+      msg.textContent = "Activation could not be saved on this device.";
+      msg.className = "insight err";
+    } finally { setBusy(button, false); }
+  });
+  $("pro-remove-btn").addEventListener("click", () => {
+    localStorage.removeItem("ag-pro");
+    renderProStatus();
+    $("pro-msg").textContent = "Pro key removed from this device. The free version remains complete.";
+    $("pro-msg").className = "insight ok";
+  });
 }
 
 /* ================= settings ================= */
@@ -2121,6 +2664,7 @@ async function init() {
   bindVaultEvents();
   bindExifEvents();
   bindSettingsEvents();
+  bindProEvents();
   registerServiceWorker();
   bindNativeBackButton();
 
@@ -2182,5 +2726,12 @@ if (typeof module !== "undefined" && module.exports) {
     detectMetadataContainers,
     validateVaultBackup,
     cleanStringList,
+    mapLimit,
+    imageDimensionsFromHeader,
+    vaultIndexEntry,
+    validateLicenseKey,
+    licenseKeyChecksum,
+    PRO_FEATURES,
+    PRO_GATEWAYS,
   };
 }
