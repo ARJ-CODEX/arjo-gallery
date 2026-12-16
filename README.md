@@ -126,3 +126,5 @@ Copyright (c) A.R.J. All rights reserved.
 Released under the **[A.R.J Proprietary License](LICENSE)**. No use, copying, modification, publication, distribution, sublicensing, or sale is permitted without prior written permission from A.R.J.
 
 The application icon is transparent outside its brand frame, with glossy black only inside the frame.
+
+**Topics:** `photo-editor`, `private-vault`, `metadata-cleaner`, `privacy`, `offline`, `android`, `pwa`
