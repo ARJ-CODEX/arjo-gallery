@@ -2621,10 +2621,17 @@ function bindVaultEvents() {
       lockVault("Vault locked because the app went to the background 🔒");
     }
   });
+  let autoLockTimer = null;
+  const startAutoLockTimer = () => {
+    if (autoLockTimer !== null) return;
+    autoLockTimer = setInterval(autoLockTick, 15000);
+  };
   window.addEventListener("pagehide", () => {
+    if (autoLockTimer !== null) { clearInterval(autoLockTimer); autoLockTimer = null; }
     if (vault.unlocked) lockVault("Vault locked 🔒");
   });
-  setInterval(() => {
+  window.addEventListener("pageshow", startAutoLockTimer);
+  function autoLockTick() {
     if (!vault.unlocked || vault.operation) return;
     const minutes = Math.min(60, Math.max(1, Number(safeStorageGet("ag-autolock") || 5)));
     const idleMs = Date.now() - vault.lastActive;
@@ -2637,7 +2644,8 @@ function bindVaultEvents() {
         ? "Vault locks in under a minute and will clear your unsaved Studio edit. Save or export it now, or keep editing to stay unlocked."
         : "Vault will auto-lock in under a minute. Interact with the Vault to stay unlocked.");
     }
-  }, 15000);
+  }
+  startAutoLockTimer();
 }
 
 async function unlockVault(pin, pinRecord) {
