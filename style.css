@@ -706,3 +706,9 @@ body[data-density="compact"] .library-grid { grid-template-columns: repeat(auto-
 input[type="range"] { min-height: 44px; }
 .footer a { display: inline-block; padding: 10px 4px; }
 .arj-guide-body a { color: #ffd7dc; }
+
+/* A.R.J English locale template */
+input[type="number"], input[inputmode="numeric"], input[inputmode="decimal"] {
+  direction: ltr; text-align: left;
+  font-variant-numeric: lining-nums tabular-nums;
+}

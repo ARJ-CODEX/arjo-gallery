@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" dir="ltr" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -318,10 +318,10 @@
       </div>
       <div class="settings-grid">
         <label>Auto-lock vault after (minutes)
-          <input type="number" id="s-autolock" min="1" max="60" />
+          <input type="number" id="s-autolock" min="1" max="60" / lang="en" dir="ltr" inputmode="numeric">
         </label>
         <label>Export quality default (%)
-          <input type="number" id="s-quality" min="50" max="100" />
+          <input type="number" id="s-quality" min="50" max="100" / lang="en" dir="ltr" inputmode="numeric">
         </label>
         <label>Library grid<select id="s-density"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label>
         <label>Default sort<select id="s-sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Name A–Z</option><option value="size">Largest first</option></select></label>
@@ -329,7 +329,7 @@
       <p class="hint-line">Storage used: <span id="storage-used">…</span> — everything stays in this app's sandbox.</p>
       <section class="pro-panel" aria-labelledby="pro-title">
         <h3 class="panel-title" id="pro-title">★ ARJO Gallery Pro &amp; Support</h3>
-        <p class="hint-line">The free version is complete for everyday use: Library, Studio, encrypted Vault, and Privacy tools are not locked. Pro is a planned paid tier for supporters (priority features and cloud-free extras). <b>No payment is taken in this version</b> — sponsor and crypto payment options will appear here only when they are really available.</p>
+        <p class="hint-line">The free version is complete for everyday use: Library, Studio, encrypted Vault, and Privacy tools are not locked. Pro is a planned paid tier for supporters (priority features and cloud-free extras). <b>No payment is taken in this version</b> — sponsor and crypto payment options are not configured yet and stay disabled below. License activation is also not available yet because no license verifier is configured; the form below only checks key format and grants nothing.</p>
         <p class="hint-line">Status: <b id="pro-status">Free</b></p>
         <div class="form-row">
           <label>License key (if you received one)
@@ -339,6 +339,7 @@
           <button class="btn btn-ghost btn-small" id="pro-remove-btn" type="button" hidden>Remove key</button>
         </div>
         <p class="insight" id="pro-msg" role="status"></p>
+        <div class="form-row"><button class="btn btn-ghost btn-small" type="button" disabled aria-disabled="true">Sponsor link — not configured yet</button><button class="btn btn-ghost btn-small" type="button" disabled aria-disabled="true">Crypto checkout — not configured yet</button></div>
         <p class="hint-line">Support A.R.J and follow releases: <a href="https://github.com/ARJ-CODEX" target="_blank" rel="noopener">github.com/ARJ-CODEX</a></p>
       </section>
       <div class="modal-actions">
@@ -420,5 +421,6 @@
 
   <script src="app.js"></script>
   <script src="guide.js" defer></script>
+<script src="locale-en.js"></script>
 </body>
 </html>

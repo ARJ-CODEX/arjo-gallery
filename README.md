@@ -10,25 +10,23 @@
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.0 (development version on `main`)
+**Current version:** 1.0.3 (2026-12-17)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.3`)
 
-Older GitHub Releases exist, but their assets may not match the current development version above. Check the release date, version, file names, checksums, and signing notes before installing.
-
-| Platform | Availability | Install |
-| --- | --- | --- |
-| Android | Build configured; current workflow APK is debug-signed | Use only an APK attached to an official release above; export important vault photos before changing signing keys. |
-| Windows | No dedicated Windows package | Use the installable web/PWA build in a supported browser. |
-| Linux | No dedicated Linux package | Use the installable web/PWA build in a supported browser. |
+Version 1.0.3 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.3-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 
 - Download only from the official GitHub Releases page above.
-- When release assets are published, verify the SHA-256 checksum if a checksum file is provided with that release. No checksum is claimed here for an unpublished or older asset.
-- Android release signing and Windows code signing require owner signing material. Until a release explicitly states otherwise, treat Android builds as debug-signed or unsigned and Windows builds as unsigned; operating-system warnings may appear.
+- Verify the SHA-256 checksum of every downloaded asset against `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
+- No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete.
 - See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
 <!-- download-status:end -->
+
+## Back button and exiting
+
+Back inside ARJO Gallery works immediately: it closes the open panel, sheet, or view and returns to the previous screen. Back on the main (root) screen does not exit silently; it asks **Stay** or **Exit** first. If unsaved changes or a running operation would be lost, the prompt says so clearly, and unsaved edits ask **Discard** or **Keep editing** instead of being lost silently.
 
 ## Complete local gallery
 
@@ -83,7 +81,7 @@ Exports are re-encoded from decoded pixels, so ordinary embedded metadata is not
 
 ## Pro and support
 
-The free version is complete (Library, Studio, encrypted Vault, Privacy). A paid Pro tier is planned: **Settings → ARJO Gallery Pro & Support** contains the entitlement status and license-key activation (format/checksum validated locally; only a key hash is stored). No payment is taken in this version, and sponsor/crypto gateways are placeholders that stay disabled until real public payment details are supplied — no invented wallet addresses or fake checkout.
+The free version is complete (Library, Studio, encrypted Vault, Privacy). A paid Pro tier is planned: **Settings → ARJO Gallery Pro & Support** contains the entitlement status and a license-key form (format/checksum validated locally only; activation is closed until a verifier is configured, nothing is stored, and a valid format grants nothing). No payment is taken in this version, and sponsor/crypto gateways are placeholders that stay disabled until real public payment details are supplied — no invented wallet addresses or fake checkout.
 
 ## Getting started
 
@@ -115,9 +113,9 @@ The GitHub Actions workflow builds a Capacitor APK and attaches `ArjoGallery-and
 
 Important limitations:
 
-- The current workflow produces a **debug-signed APK** because no release signing secret is configured in this repository. A future release-signed build may not install over the debug-signed build; export important vault photos before changing signing keys.
+- The repository CI workflow produces a **debug-signed APK** because no release signing secret is configured in this repository; the official GitHub Release APK is signed with the A.R.J Android release key. A future release-signed build may not install over the debug-signed build; export important vault photos before changing signing keys.
 - The generated Capacitor Android project may include the default Internet permission even though ARJO Gallery does not use the network for photos. Do not treat the current APK as a zero-permission build until the generated manifest is explicitly hardened and verified.
-- Native Android save/share plugins are not bundled. Exports use the WebView download path, which can vary by Android version and WebView implementation. The PWA remains the most predictable install path until native Filesystem/Share support is added and device-tested.
+- Native Android save/share plugins are not bundled. Exports use the WebView download path, which can vary by Android version and WebView implementation. There is no Web/PWA release; install the signed Android APK from the official GitHub Releases page.
 
 ## Keyboard shortcuts
 

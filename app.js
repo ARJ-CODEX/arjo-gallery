@@ -127,7 +127,7 @@ function cleanStringList(value, maxItems = 30, maxLength = 60) {
   const out = [];
   for (const item of value) {
     const clean = String(item || "").normalize("NFKC").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, maxLength);
-    const key = clean.toLocaleLowerCase();
+    const key = clean.toLocaleLowerCase("en-US");
     if (clean && !seen.has(key)) { seen.add(key); out.push(clean); }
     if (out.length >= maxItems) break;
   }
@@ -145,12 +145,12 @@ function normalizePhotoMeta(value = {}) {
 }
 function photoSearchText(photo) {
   const meta = normalizePhotoMeta(photo.meta || photo);
-  return [photo.name, photo.type, ...meta.albums, ...meta.tags].join(" ").toLocaleLowerCase();
+  return [photo.name, photo.type, ...meta.albums, ...meta.tags].join(" ").toLocaleLowerCase("en-US");
 }
 function filterSortPhotos(photos, options = {}) {
-  const query = String(options.query || "").trim().toLocaleLowerCase();
+  const query = String(options.query || "").trim().toLocaleLowerCase("en-US");
   const filter = options.filter || "all";
-  const album = String(options.album || "").toLocaleLowerCase();
+  const album = String(options.album || "").toLocaleLowerCase("en-US");
   const sort = options.sort || "newest";
   const out = (Array.isArray(photos) ? photos : []).filter((photo) => {
     const meta = normalizePhotoMeta(photo.meta || photo);
@@ -158,7 +158,7 @@ function filterSortPhotos(photos, options = {}) {
     if (filter === "archived" && (!meta.archived || meta.trashed)) return false;
     if (filter === "trash" && !meta.trashed) return false;
     if (filter === "all" && (meta.archived || meta.trashed) && options.includeHidden !== true) return false;
-    if (album && !meta.albums.some((item) => item.toLocaleLowerCase() === album)) return false;
+    if (album && !meta.albums.some((item) => item.toLocaleLowerCase("en-US") === album)) return false;
     return !query || photoSearchText(photo).includes(query);
   });
   out.sort((a, b) => {
@@ -3010,7 +3010,7 @@ async function openPhotoViewer(source, photo, list = [photo]) {
     $("viewer-favorite-btn").textContent = meta.favorite ? "★ Favorite" : "☆ Favorite";
     $("viewer-favorite-btn").setAttribute("aria-pressed", String(meta.favorite));
     const dims = photo.width && photo.height ? `${photo.width} × ${photo.height} px · ` : "";
-    $("viewer-info").textContent = `${source === "vault" ? "Encrypted vault" : "Library"} · ${dims}${formatBytes(photo.size || blob.size)} · ${Number.isFinite(Number(photo.added)) && Number(photo.added) > 0 ? new Date(Number(photo.added)).toLocaleString() : "Unknown date"}${meta.albums.length ? " · Albums: " + meta.albums.join(", ") : ""}${meta.tags.length ? " · Tags: " + meta.tags.join(", ") : ""}`;
+    $("viewer-info").textContent = `${source === "vault" ? "Encrypted vault" : "Library"} · ${dims}${formatBytes(photo.size || blob.size)} · ${Number.isFinite(Number(photo.added)) && Number(photo.added) > 0 ? new Date(Number(photo.added)).toLocaleString("en-US") : "Unknown date"}${meta.albums.length ? " · Albums: " + meta.albums.join(", ") : ""}${meta.tags.length ? " · Tags: " + meta.tags.join(", ") : ""}`;
     const index = viewer.list.findIndex((item) => item.id === photo.id);
     $("viewer-prev-btn").disabled = index <= 0;
     $("viewer-next-btn").disabled = index < 0 || index >= viewer.list.length - 1;
@@ -3218,7 +3218,7 @@ async function restoreVaultBackup(file) {
   if (file.size > 512 * 1024 * 1024) throw new Error("Backup file is larger than 512 MB and was not restored.");
   const backup = validateVaultBackup(JSON.parse(await file.text()));
   const existing = await idbGet("kv", "pin");
-  const when = backup.exportedAt ? ` exported ${new Date(backup.exportedAt).toLocaleString()}` : "";
+  const when = backup.exportedAt ? ` exported ${new Date(backup.exportedAt).toLocaleString("en-US")}` : "";
   if (existing && !confirm(`Replace the current vault with this backup${when} (${backup.records.length} encrypted photo(s))? The replacement is journaled and crash-safe. Export the current vault first if needed.`)) return;
   const byId = new Map(backup.records.map((record) => [record.id, record]));
   const pinRecord = { k: "pin", salt: backup.pin.salt, encSalt: backup.pin.encSalt, hash: backup.pin.hash, verifierIterations: Number(backup.pin.verifierIterations) || 150000, version: 2, failedAttempts: 0, lockedUntil: 0 };
@@ -3317,10 +3317,8 @@ const PRO_GATEWAYS = Object.freeze({
   crypto: { available: false, address: null },
 });
 function proEntitlement() {
-  try {
-    const parsed = JSON.parse(safeStorageGet("ag-pro") || "null");
-    if (parsed && parsed.status === "active" && typeof parsed.keyHash === "string") return parsed;
-  } catch {}
+  // No license verifier is configured yet, so no stored claim can grant
+  // Pro: any earlier locally stored "active" state is downgraded to Free.
   return { status: "free" };
 }
 function isProFeatureEnabled(featureId) {
@@ -3358,31 +3356,20 @@ function renderProStatus() {
 }
 function bindProEvents() {
   renderProStatus();
-  $("pro-activate-btn").addEventListener("click", async (event) => {
-    const button = event.currentTarget;
-    const key = $("pro-key").value.trim().toUpperCase();
+  $("pro-activate-btn").addEventListener("click", (event) => {
     const msg = $("pro-msg");
+    const key = $("pro-key").value.trim().toUpperCase();
     if (!validateLicenseKey(key)) {
-      msg.textContent = "That key does not look valid. Check it and try again — nothing was charged or changed.";
+      msg.textContent = "That key format does not look valid. Check it and try again \u2014 nothing was charged or changed.";
       msg.className = "insight err";
       return;
     }
-    setBusy(button, true, "Activating…");
-    try {
-      // Store only a hash of the key, never the key itself.
-      if (!safeStorageSet("ag-pro", JSON.stringify({ status: "active", keyHash: await sha256Hex(key), activatedAt: Date.now() }))) {
-        msg.textContent = "Activation could not be saved because storage is blocked or full. Nothing was charged.";
-        msg.className = "insight err";
-        return;
-      }
-      $("pro-key").value = "";
-      renderProStatus();
-      msg.textContent = "Pro key activated on this device. Thank you for supporting A.R.J.";
-      msg.className = "insight ok";
-    } catch {
-      msg.textContent = "Activation could not be saved on this device.";
-      msg.className = "insight err";
-    } finally { setBusy(button, false); }
+    // Format/checksum only: with no configured verifier, activation stays
+    // closed, the key is not stored, and the plan remains Free.
+    $("pro-key").value = "";
+    renderProStatus();
+    msg.textContent = "Key format is valid, but license activation is not available yet because no verifier is configured. Nothing was stored or charged, and the plan remains Free.";
+    msg.className = "insight";
   });
   $("pro-remove-btn").addEventListener("click", () => {
     if (!safeStorageRemove("ag-pro")) {
@@ -3470,7 +3457,7 @@ function bindNativeBackButton() {
   appPlugin?.addListener?.("backButton", ({ canGoBack } = {}) => {
     if (handleBackNavigation()) return;
     if (canGoBack) history.back();
-    else appPlugin.exitApp?.();
+    else if (window.__arjRequestExit) window.__arjRequestExit(); else appPlugin.exitApp?.();
   });
 }
 
@@ -3556,3 +3543,112 @@ if (typeof module !== "undefined" && module.exports) {
     PRO_GATEWAYS,
   };
 }
+
+/* ---- Back law (2026-12-17) by A.R.J ----
+   Internal Back is immediate unless unsaved data or a running operation
+   would be lost. Back on the root screen (Android) and closing the desktop
+   window ask Stay/Exit first. The Android shell calls __arjBack(); the
+   desktop shell calls __arjRequestExit() and closes only if it resolves
+   true. */
+(function () {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  var NAME = "ARJO Gallery", RED_DOMINANT = true;
+  var open = false, settle = null, backdropEl = null, lastFocus = null;
+
+  function warning() { try { return (typeof studioIsDirty === "function" && studioIsDirty() ? "You have unsaved Studio edits that will be lost if you exit." : null) || null; } catch (e) { return null; } }
+  function flush() { try {  } catch (e) { /* best effort before exit */ } }
+  function closeDialog(result) {
+    if (!open) return;
+    open = false;
+    if (backdropEl) { backdropEl.remove(); backdropEl = null; }
+    if (lastFocus && lastFocus.focus && document.contains(lastFocus)) lastFocus.focus({ preventScroll: true });
+    var s = settle; settle = null;
+    if (s) s(result);
+  }
+  function exitNow() {
+    flush();
+    closeDialog(true);
+    try {
+      if (window.ArjNative && window.ArjNative.exitApp) { window.ArjNative.exitApp(); return; }
+      var cap = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+      if (cap && cap.exitApp) { cap.exitApp(); return; }
+    } catch (e) { /* desktop shell closes via the resolved promise */ }
+  }
+  function showDialog(title, body, stayLabel, exitLabel, onExit) {
+    if (open) return Promise.resolve(false);
+    open = true;
+    lastFocus = document.activeElement;
+    return new Promise(function (resolve) {
+      settle = resolve;
+      var gold = "#f5c542", red = "#e8102e";
+      backdropEl = document.createElement("div");
+      backdropEl.setAttribute("role", "alertdialog");
+      backdropEl.setAttribute("aria-modal", "true");
+      backdropEl.setAttribute("aria-label", title);
+      backdropEl.style.cssText = "position:fixed;inset:0;z-index:2147483000;display:flex;" +
+        "align-items:center;justify-content:center;padding:20px;box-sizing:border-box;" +
+        "background:rgba(0,0,0,.66);backdrop-filter:blur(3px)";
+      var panel = document.createElement("div");
+      panel.style.cssText = "max-width:420px;width:100%;box-sizing:border-box;border-radius:18px;" +
+        "padding:24px;color:#fff;font:inherit;border:1px solid " + gold + ";" +
+        "box-shadow:0 24px 60px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.25);" +
+        "background:" + (RED_DOMINANT
+          ? "linear-gradient(150deg,#5c0a12 0%,#a30d20 34%,#160507 72%,#0b0b0f 100%)"
+          : "linear-gradient(150deg,#26262e 0%,#0b0b0f 55%,#1a0508 100%)");
+      var h = document.createElement("h2");
+      h.textContent = title;
+      h.style.cssText = "margin:0 0 10px;font-size:1.35rem;line-height:1.25;color:" + gold;
+      var p = document.createElement("p");
+      p.textContent = body;
+      p.style.cssText = "margin:0 0 20px;line-height:1.55;font-size:1rem";
+      var row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:12px;flex-wrap:wrap;justify-content:flex-end";
+      function button(label, primary) {
+        var b = document.createElement("button");
+        b.type = "button"; b.textContent = label;
+        b.style.cssText = "min-height:48px;padding:12px 26px;border-radius:999px;cursor:pointer;" +
+          "font:inherit;font-weight:700;font-size:1rem;" +
+          (primary
+            ? "border:1px solid " + gold + ";color:#fff;background:linear-gradient(180deg,#ff3350," + red + " 55%,#8f0a1d);box-shadow:0 8px 22px rgba(232,16,46,.45),inset 0 1px 0 rgba(255,255,255,.5)"
+            : "border:1px solid " + gold + ";color:" + gold + ";background:linear-gradient(180deg,#2c2c34,#0b0b0f);box-shadow:inset 0 1px 0 rgba(255,255,255,.25)");
+        return b;
+      }
+      var stay = button(stayLabel, false), exit = button(exitLabel, true);
+      stay.addEventListener("click", function () { closeDialog(false); });
+      exit.addEventListener("click", function () { onExit(); });
+      backdropEl.addEventListener("mousedown", function (e) { if (e.target === backdropEl) closeDialog(false); });
+      backdropEl.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeDialog(false); }
+        if (e.key === "Tab") {
+          e.preventDefault();
+          (document.activeElement === stay ? exit : stay).focus();
+        }
+      });
+      row.appendChild(stay); row.appendChild(exit);
+      panel.appendChild(h); panel.appendChild(p); panel.appendChild(row);
+      backdropEl.appendChild(panel);
+      document.body.appendChild(backdropEl);
+      stay.focus();
+    });
+  }
+  function showExit() {
+    var w = warning();
+    return showDialog("Exit " + NAME + "?",
+      w ? w + " Exit anyway, or stay?" : "You are on the main screen. Exit " + NAME + ", or stay?",
+      "Stay", "Exit", exitNow);
+  }
+  function showDiscard(onDiscard) {
+    return showDialog("Discard unsaved changes?",
+      "These settings have not been saved. Discard them, or keep editing?",
+      "Keep editing", "Discard changes", function () { closeDialog(true); onDiscard(); });
+  }
+  window.__arjRequestExit = function () { return showExit(); };
+  window.__arjBack = function () {
+    if (open) { closeDialog(false); return true; }
+    if (document.querySelector(".arj-guide-backdrop")) { try { history.back(); } catch (e) {} return true; }
+    if (handleBackNavigation()) return true;
+    showExit();
+    return true;
+  };
+})();
+

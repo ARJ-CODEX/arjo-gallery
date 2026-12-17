@@ -1,8 +1,15 @@
 # Changelog
 
+Official downloads: https://github.com/ARJ-CODEX/arjo-gallery/releases
+
 All notable changes to ARJO Gallery are documented here.
 
-## Unreleased
+## [1.0.3] - 2026-12-17
+
+- Back law: Back on the main screen and closing the desktop window now ask Stay or Exit first, with a clear warning when unsaved work or a running operation would be lost. Internal Back stays immediate unless a form has unsaved changes.
+
+## [1.0.2] - 2026-12-16
+
 
 ### Cross-tab, storage-honesty, and corrupt-record fixes
 
@@ -13,7 +20,7 @@ All notable changes to ARJO Gallery are documented here.
 - Service worker v7 only cleans up its own caches, only caches this app's assets, requires core text assets at install while tolerating missing binary icons, and a full/blocked cache can no longer break a network-served page. Android staging copies `guide.js`, `sw.js`, `GUIDE.md`, and icons when present, warning instead of failing when binary icons are absent.
 - Readable text floor (nothing below 0.75rem, 1rem inputs) and 44px touch targets for segmented buttons, sliders, and footer links.
 
-- Added a prominent Download section near the top of the README and guide with the current development version, honest platform availability, official GitHub Releases link, install steps, checksum guidance, signing status, and changelog link.
+- Added a prominent Download section near the top of the README and guide with version 1.0.2, honest platform availability, official GitHub Releases link, install steps, checksum guidance, signing status, and changelog link.
 
 
 - Added an opt-in contributor-credit policy for verified bug reporters, with consent, privacy, and anti-spam safeguards.
@@ -79,7 +86,8 @@ All notable changes to ARJO Gallery are documented here.
 - Corrected README claims about presets, themes, encryption, metadata inspection, Android signing, permissions, and native save/share limitations.
 - Added a heavy Node regression suite covering cryptography, migration, export boundaries, XSS regressions, navigation, accessibility, branding, service-worker behavior, and repeated encryption workloads.
 - Icons are transparent outside the brand frame, with glossy black only inside the frame.
-## Unreleased
+### Additional changes in 1.0.2
+
 
 - Added complete offline Library organization, batch actions, archive/trash, albums, favorites, search, and sorting.
 - Added Studio Undo/Redo, straighten, crop positioning, captions, privacy blur, WebP/resize export, Save to Library, and Share clean copy.

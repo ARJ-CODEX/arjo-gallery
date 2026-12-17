@@ -5,23 +5,17 @@ ARJO Gallery is an offline photo library, photo studio, privacy tool, and encryp
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.0 (development version on `main`)
+**Current version:** 1.0.3 (2026-12-17)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.3`)
 
-Older GitHub Releases exist, but their assets may not match the current development version above. Check the release date, version, file names, checksums, and signing notes before installing.
-
-| Platform | Availability | Install |
-| --- | --- | --- |
-| Android | Build configured; current workflow APK is debug-signed | Use only an APK attached to an official release above; export important vault photos before changing signing keys. |
-| Windows | No dedicated Windows package | Use the installable web/PWA build in a supported browser. |
-| Linux | No dedicated Linux package | Use the installable web/PWA build in a supported browser. |
+Version 1.0.3 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.3-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 
 - Download only from the official GitHub Releases page above.
-- When release assets are published, verify the SHA-256 checksum if a checksum file is provided with that release. No checksum is claimed here for an unpublished or older asset.
-- Android release signing and Windows code signing require owner signing material. Until a release explicitly states otherwise, treat Android builds as debug-signed or unsigned and Windows builds as unsigned; operating-system warnings may appear.
+- Verify the SHA-256 checksum of every downloaded asset against `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
+- No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete.
 - See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
 <!-- download-status:end -->
 
@@ -72,7 +66,7 @@ Older GitHub Releases exist, but their assets may not match the current developm
 ## Pro and support
 
 - The free version is complete for everyday use: Library, Studio, encrypted Vault, and Privacy tools are not locked or watermarked.
-- **Settings → ARJO Gallery Pro & Support** shows your status. If you received a license key, enter it there to activate Pro on this device; only a hash of the key is stored, never the key itself. Remove key returns the device to Free.
+- **Settings → ARJO Gallery Pro & Support** shows your status. License activation is not available yet because no license verifier is configured. The form only checks key format/checksum locally, stores nothing, and grants nothing; the plan remains Free. Sponsor and crypto controls are disabled placeholders until real public payment details are supplied.
 - No payment is taken inside this version. Sponsor and crypto payment options will appear in that section only when they are really available — the app never shows invented wallet addresses or fake checkout.
 - Follow releases and support A.R.J at github.com/ARJ-CODEX.
 
@@ -80,7 +74,7 @@ Older GitHub Releases exist, but their assets may not match the current developm
 
 - Clearing browser/app data can remove Library and Vault records. Export important photos and encrypted Vault backups before changing devices, browsers, signing keys, or app profiles.
 - Web Crypto and service workers require HTTPS or localhost. Install the PWA for offline use after the first successful load.
-- Android release signing, native save/share behavior, and generated manifest permissions require device verification. The current workflow is debug-signed unless owner signing secrets are configured. The web/PWA build cannot provide Android FLAG_SECURE screenshot/recents protection, MediaStore gallery saving, or native share targets; those require a native build verified on a real device, and are not claimed here.
+- Android release signing, native save/share behavior, and generated manifest permissions require device verification. The repository CI workflow is debug-signed unless owner signing secrets are configured; the official GitHub Release APK is signed with the A.R.J Android release key. The web/PWA build cannot provide Android FLAG_SECURE screenshot/recents protection, MediaStore gallery saving, or native share targets; those require a native build verified on a real device, and are not claimed here.
 - Sharing uses the operating system share sheet when file sharing is supported; otherwise ARJO Gallery downloads a clean copy.
 
 ## Troubleshooting
@@ -114,3 +108,6 @@ A.R.J
 - Images over 100 MB or 80 megapixels are rejected before Studio/Library/Vault processing to reduce memory failure. Browser decoders may still use substantial memory below those limits.
 - Android MediaStore saving, native share targets, FLAG_SECURE screenshots/recents protection, generated permissions, and release signing require native project/device verification and owner signing material. The web app cannot honestly claim those protections.
 
+## Back button and exiting
+
+Back inside the app returns to the previous screen or closes the open dialog immediately. If a form has unsaved changes, or an operation is running, Back first asks whether to discard or keep editing. On the main (root) screen, the Android Back button and closing the desktop window ask Stay or Exit before the app closes, with a clear warning when unsaved work or a running operation would be lost.

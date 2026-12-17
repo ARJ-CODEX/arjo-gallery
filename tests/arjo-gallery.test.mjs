@@ -282,7 +282,7 @@ test("license and documentation tell the truth", () => {
 });
 
 test("service worker is network-first, caches only successful same-origin GETs, and falls back offline", async () => {
-  assert.match(sw, /arjogallery-v7/);
+  assert.match(sw, /arjogallery-v8/);
   assert.match(sw, /response\.ok/);
   assert.match(sw, /url\.origin !== self\.location\.origin/);
 
@@ -302,7 +302,7 @@ test("service worker is network-first, caches only successful same-origin GETs, 
     fetch: async () => { throw new Error("offline"); },
     caches: {
       async open() { return cache; },
-      async keys() { return ["arjogallery-v1", "arjogallery-v7", "other-app-v3"]; },
+      async keys() { return ["arjogallery-v1", "arjogallery-v8", "other-app-v3"]; },
       async delete() { return true; },
       async match(request) { return request === "./" || request.url?.endsWith("/app.js") ? cachedResponse : undefined; },
     },
@@ -483,6 +483,10 @@ test("Pro path is clear, honest, and never fakes payment", () => {
   assert.equal(app.PRO_GATEWAYS.sponsor.available, false);
   assert.equal(app.PRO_GATEWAYS.crypto.address, null);
   assert.ok(Object.values(app.PRO_FEATURES).every((f) => f.available === false));
+  assert.match(html, /Sponsor link — not configured yet[^<]*<\/button>/);
+  assert.match(html, /Crypto checkout — not configured yet/);
+  assert.match(js, /no stored claim can grant/);
+  assert.doesNotMatch(js, /Pro key activated/);
   const body = "ABCD2345";
   const key = `ARJO-${body.slice(0,4)}-${body.slice(4)}-${app.licenseKeyChecksum(body)}`;
   assert.equal(app.validateLicenseKey(key), true);

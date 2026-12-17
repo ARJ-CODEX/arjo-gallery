@@ -106,3 +106,8 @@ Reusable engineering lessons from the ARJO Gallery audit and upgrade. Apply thes
 - A failed storage read is not empty data: never show setup/empty states or claim a save when storage is blocked or full, and report partial imports with real counts. Wrap `localStorage` so blocked storage cannot break startup or auto-lock.
 - Corrupt-record isolation means placeholders and clear stops, not silent skips: a skipped record in a replacement commit is a deleted record.
 - Service workers share an origin too: clean up only your own cache prefix, cache only your own assets, require core assets, tolerate optional binaries, and never let cache-write failure break a network response.
+
+## Back law (2026-12-17)
+
+- Root-exit prompt was missing: Android Back / desktop close exited silently. The shipped Android shell is the manual WebView shell in `native-build/build-android-shells.py`, not Capacitor, so Capacitor `backButton` listeners never fire in the APK; the shell now delegates Back to `window.__arjBack()` and the web layer asks Stay/Exit at root, with stronger wording for unsaved data or running operations. Desktop close asks through `window.__arjRequestExit()`.
+- Lesson: verify which native shell actually ships before trusting framework back handlers; test root Back, dirty-form Back, and window close on a real device/desktop before release.
