@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
+import android.view.WindowManager;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -17,6 +18,18 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.JsResult;
+import android.app.AlertDialog;
+import android.content.ContentValues;
+import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Base64;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
@@ -95,6 +108,49 @@ public class MainActivity extends Activity {
                 return false;
             }
         }
+        private File saveTmp; private OutputStream saveOut; private String saveName; private String saveMime;
+        private String safeName(String n){ String x=n==null?"file":n.replaceAll("[^A-Za-z0-9._ -]","_"); return x.isEmpty()||x.equals(".")||x.equals("..")?"file":x; }
+        @JavascriptInterface public boolean saveStart(String name,String mime){
+            try{ saveName=safeName(name); saveMime=mime==null?"application/octet-stream":mime;
+                saveTmp=File.createTempFile("export",".tmp",getCacheDir()); saveOut=new FileOutputStream(saveTmp); return true;
+            }catch(Exception e){ return false; } }
+        @JavascriptInterface public boolean saveChunk(String b64){
+            try{ if(saveOut==null) return false; saveOut.write(Base64.decode(b64,Base64.DEFAULT)); return true; }
+            catch(Exception e){ return false; } }
+        @JavascriptInterface public boolean saveFinish(){
+            try{ if(saveOut==null||saveTmp==null) return false; saveOut.close(); saveOut=null;
+                boolean ok;
+                if(Build.VERSION.SDK_INT>=29){
+                    ContentValues v=new ContentValues(); v.put(MediaStore.MediaColumns.DISPLAY_NAME,saveName);
+                    v.put(MediaStore.MediaColumns.MIME_TYPE,saveMime);
+                    Uri coll=saveMime.startsWith("image/")?MediaStore.Images.Media.EXTERNAL_CONTENT_URI:MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                    v.put(MediaStore.MediaColumns.RELATIVE_PATH,saveMime.startsWith("image/")?Environment.DIRECTORY_PICTURES+"/ARJO Gallery":Environment.DIRECTORY_DOWNLOADS);
+                    v.put(MediaStore.MediaColumns.IS_PENDING,1);
+                    Uri uri=getContentResolver().insert(coll,v); if(uri==null) return false;
+                    OutputStream out=getContentResolver().openOutputStream(uri);
+                    FileInputStream in=new FileInputStream(saveTmp); byte[] buf=new byte[65536]; int n;
+                    while((n=in.read(buf))>0) out.write(buf,0,n); in.close(); out.close();
+                    v.clear(); v.put(MediaStore.MediaColumns.IS_PENDING,0); getContentResolver().update(uri,v,null,null); ok=true;
+                } else {
+                    File dir=getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS); if(dir==null) dir=getFilesDir();
+                    File dest=new File(dir,saveName); FileInputStream in=new FileInputStream(saveTmp);
+                    OutputStream out=new FileOutputStream(dest); byte[] buf=new byte[65536]; int n;
+                    while((n=in.read(buf))>0) out.write(buf,0,n); in.close(); out.close(); ok=dest.length()>0||saveTmp.length()==0;
+                }
+                saveTmp.delete(); saveTmp=null; return ok;
+            }catch(Exception e){ return false; } }
+        @JavascriptInterface public void saveAbort(){ try{ if(saveOut!=null)saveOut.close(); }catch(Exception e){} saveOut=null; if(saveTmp!=null)saveTmp.delete(); saveTmp=null; }
+        @JavascriptInterface public boolean shareBase64(String name,String mime,String b64){
+            try{ File dir=new File(getCacheDir(),"shared"); dir.mkdirs();
+                String fn=safeName(name); File f=new File(dir,fn);
+                OutputStream out=new FileOutputStream(f); out.write(Base64.decode(b64,Base64.DEFAULT)); out.close();
+                Uri uri=Uri.parse("content://io.github.arjcodex.arjogallery.share/"+Uri.encode(fn));
+                Intent i=new Intent(Intent.ACTION_SEND); i.setType(mime==null?"*/*":mime);
+                i.putExtra(Intent.EXTRA_STREAM,uri); i.setClipData(android.content.ClipData.newRawUri("",uri)); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                runOnUiThread(new Runnable(){public void run(){ startActivity(Intent.createChooser(i,"Share photo")); }});
+                return true;
+            }catch(Exception e){ return false; } }
+
     }
 
     private void handleBack() {
@@ -104,7 +160,7 @@ public class MainActivity extends Activity {
             + "catch(e){return 'unhandled'}})()",
             new ValueCallback<String>() {
                 @Override public void onReceiveValue(String value) {
-                    if (value != null && value.contains("handled")) return;
+                    if (value != null && value != null && value.equals("\"handled\"")) return;
                     if (web != null && web.canGoBack()) web.goBack();
                     else finish();
                 }
@@ -113,6 +169,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(11, 11, 15));
         WebSettings s = web.getSettings();
@@ -122,6 +179,9 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
         s.setMediaPlaybackRequiresUserGesture(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setGeolocationEnabled(false);
+        if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
         web.addJavascriptInterface(new ArjBridge(), "ArjNative");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -133,6 +193,15 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onJsConfirm(WebView v,String url,String msg,final JsResult r){
+                new AlertDialog.Builder(MainActivity.this).setMessage(msg)
+                    .setPositiveButton("Confirm",new android.content.DialogInterface.OnClickListener(){public void onClick(android.content.DialogInterface d,int w){r.confirm();}})
+                    .setNegativeButton("Cancel",new android.content.DialogInterface.OnClickListener(){public void onClick(android.content.DialogInterface d,int w){r.cancel();}})
+                    .setOnCancelListener(new android.content.DialogInterface.OnCancelListener(){public void onCancel(android.content.DialogInterface d){r.cancel();}}).show(); return true; }
+            @Override public boolean onJsAlert(WebView v,String url,String msg,final JsResult r){
+                new AlertDialog.Builder(MainActivity.this).setMessage(msg)
+                    .setPositiveButton("OK",new android.content.DialogInterface.OnClickListener(){public void onClick(android.content.DialogInterface d,int w){r.confirm();}})
+                    .setOnCancelListener(new android.content.DialogInterface.OnCancelListener(){public void onCancel(android.content.DialogInterface d){r.confirm();}}).show(); return true; }
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb,
                                                        FileChooserParams p) {
                 closeFileCb(null);

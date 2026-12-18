@@ -429,6 +429,17 @@
     </div>
   </div>
 
+  <div class="modal-overlay confirm-overlay" id="confirm-modal" hidden>
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <div class="modal-header"><h2 id="confirm-title">Confirm</h2></div>
+      <p id="confirm-message"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-small" id="confirm-cancel" type="button">Cancel</button>
+        <button class="btn btn-primary btn-small" id="confirm-ok" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="app.js"></script>

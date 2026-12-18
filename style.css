@@ -721,3 +721,8 @@ input[type="number"], input[inputmode="numeric"], input[inputmode="decimal"] {
   direction: ltr; text-align: left;
   font-variant-numeric: lining-nums tabular-nums;
 }
+
+.confirm-overlay{z-index:120}
+#confirm-message{overflow-wrap:anywhere;line-height:1.5}
+
+.confirm-overlay{z-index:10000}.viewer-overlay{justify-content:flex-start}.insight li{overflow-wrap:anywhere}

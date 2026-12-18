@@ -4,6 +4,10 @@ Official downloads: https://github.com/ARJ-CODEX/arjo-gallery/releases
 
 All notable changes to ARJO Gallery are documented here.
 
+## [1.0.6] - 2026-12-19
+- In-app confirm dialogs (Android WebView confirm was unreliable), native save to Pictures/Downloads and native share, FLAG_SECURE, allowBackup disabled.
+- Plaintext legacy vault records are included in PIN change and migrated before backup export instead of being lost/skipped.
+
 ## [1.0.5] - 2026-12-18
 
 - Launcher disguise (free): Settings can switch the Android home-screen icon **and name** to another A.R.J app — CalcForge Lite, NoteForge, TaskForge, ARJO Music, or HealthForge — via activity-alias components; exactly one launcher entry is enabled at a time and switching never kills the running app or touches photos/vault/PIN.

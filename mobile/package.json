@@ -1,7 +1,7 @@
 {
   "name": "arjo-gallery-mobile",
   "private": true,
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Capacitor wrapper for ARJO Gallery \u2014 Android APK build",
   "dependencies": {
     "@capacitor/android": "^7.0.0",

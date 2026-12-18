@@ -97,12 +97,12 @@ function extensionForType(type) {
     "image/png": ".png",
     "image/webp": ".webp",
     "image/gif": ".gif",
-    "image/avif": ".avif",
+    "image/avif": ".avif", "application/json": ".json", "image/heic": ".heic", "image/heif": ".heif",
   }[type] || ".jpg";
 }
 
 function withCorrectExtension(filename, type) {
-  const base = sanitizeFilename(filename).replace(/\.(?:jpe?g|png|webp|gif|avif|heic|heif)$/i, "");
+  const base = sanitizeFilename(filename).replace(/\.(?:jpe?g|png|webp|gif|avif|heic|heif|json)$/i, "");
   return base + extensionForType(type);
 }
 
@@ -267,7 +267,7 @@ function imageDimensionsFromHeader(buffer) {
 function validateVaultBackup(value) {
   if (!value || value.app !== "ARJO Gallery" || value.kind !== "encrypted-vault-backup" || value.version !== 1) throw new Error("This is not an ARJO Gallery encrypted vault backup.");
   const hex = (v, min, max) => typeof v === "string" && v.length >= min && v.length <= max && v.length % 2 === 0 && /^[0-9a-f]+$/i.test(v);
-  if (!value.pin || !hex(value.pin.salt, 16, 128) || !hex(value.pin.encSalt, 16, 128) || !hex(value.pin.hash, 32, 128)) throw new Error("Backup PIN material is incomplete.");
+  if (!value.pin || (value.pin.verifierIterations!==undefined && !(Number.isFinite(value.pin.verifierIterations)&&value.pin.verifierIterations>=1000&&value.pin.verifierIterations<=2000000)) || !hex(value.pin.salt, 16, 128) || !hex(value.pin.encSalt, 16, 128) || !hex(value.pin.hash, 32, 128)) throw new Error("Backup PIN material is incomplete.");
   if (!Array.isArray(value.records) || value.records.length > 5000) throw new Error("Backup record list is invalid or too large.");
   const seen = new Set();
   const payloadOk = (payload, required) => {
@@ -284,8 +284,13 @@ function validateVaultBackup(value) {
   }
   return value;
 }
+async function blobBase64(blob){const b=new Uint8Array(await blob.arrayBuffer());let out="";for(let i=0;i<b.length;i+=32768)out+=String.fromCharCode(...b.subarray(i,i+32768));return btoa(out);}
 async function shareBlob(blob, filename) {
-  const file = new File([blob], withCorrectExtension(filename, blob.type), { type: blob.type });
+  const name=withCorrectExtension(filename, blob.type);
+  if (window.ArjNative?.shareBase64 && blob.size <= 64*1024*1024) {
+    if (window.ArjNative.shareBase64(name, blob.type||"application/octet-stream", await blobBase64(blob))) return true;
+  }
+  const file = new File([blob], name, { type: blob.type });
   if (navigator.canShare?.({ files: [file] })) {
     await navigator.share({ files: [file], title: "ARJO Gallery photo" });
     return true;
@@ -376,8 +381,15 @@ async function reencodeImageBlob(blob, options = {}) {
   }
 }
 
+async function nativeSave(blob, filename) {
+  const name=withCorrectExtension(filename, blob.type);
+  if(!window.ArjNative.saveStart(name, blob.type||"application/octet-stream")) return false;
+  try{ for(let o=0;o<blob.size;o+=524288){ if(!window.ArjNative.saveChunk(await blobBase64(blob.slice(o,o+524288)))) throw new Error("chunk"); }
+    return window.ArjNative.saveFinish(); }catch{ window.ArjNative.saveAbort?.(); return false; }
+}
 function download(blob, filename) {
   if (!blob) throw new Error("Nothing to download");
+  if (window.ArjNative?.saveStart) { window.__arjSaveQueue=(window.__arjSaveQueue||Promise.resolve()).then(()=>nativeSave(blob,filename)).then(ok=>toast(ok?"Saved to Downloads / Pictures":"Could not save the file.", ok?"success":"error")); return window.__arjSaveQueue; }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -398,6 +410,24 @@ let openModalId = null;
    back, and Android back run the same close path as their Back/Close
    buttons (confirm unsaved settings, settle album entry, clear PINs). */
 const modalGuards = {};
+/* In-app confirm: Android WebView does not reliably show window.confirm()
+   (no onJsConfirm), which silently cancelled delete/export/lock actions. */
+let confirmResolve = null;
+function askConfirm(message, okLabel = "Confirm") {
+  if (confirmResolve) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    confirmResolve = resolve;
+    $("confirm-message").textContent = message;
+    $("confirm-ok").textContent = okLabel;
+    $("confirm-modal").hidden = false;
+    requestAnimationFrame(() => $("confirm-cancel")?.focus({ preventScroll: true }));
+  });
+}
+function settleConfirm(value) {
+  const resolve = confirmResolve; confirmResolve = null;
+  $("confirm-modal").hidden = true;
+  if (resolve) resolve(value);
+}
 
 function switchView(name, options = {}) {
   if (!VIEWS.includes(name)) name = "library";
@@ -470,6 +500,7 @@ function requestCloseModal(id, options = {}) {
   return true;
 }
 function handleBackNavigation() {
+  if (!$("confirm-modal").hidden) { settleConfirm(false); return true; }
   if (document.querySelector(".arj-guide-backdrop")) return true; // guide handles its own back
   if (openModalId) {
     requestCloseModal(openModalId);
@@ -505,6 +536,7 @@ document.querySelectorAll("[data-back-view]").forEach((button) => {
   button.addEventListener("click", () => switchView(button.dataset.backView));
 });
 window.addEventListener("popstate", (event) => {
+  if (!$("confirm-modal").hidden) { settleConfirm(false); try { history.pushState({ view: currentView, modal: openModalId }, "", "#" + currentView); } catch {} return; }
   if (openModalId && event.state?.modal !== openModalId) {
     if (!requestCloseModal(openModalId, { fromHistory: true })) {
       // Guard declined (unsaved settings): restore the modal history entry.
@@ -1221,9 +1253,9 @@ function clearStudioPhoto(options = {}) {
     $("open-photo-btn")?.focus({ preventScroll: true });
   }
 }
-function closeStudioPhoto() {
+async function closeStudioPhoto() {
   if (studioIsDirty()
-    && !confirm("You have unsaved Studio edits. Go back and discard them?")) return;
+    && !(await askConfirm("You have unsaved Studio edits. Go back and discard them?"))) return;
   clearStudioPhoto();
 }
 
@@ -1233,7 +1265,7 @@ async function loadStudioFile(file, options = {}) {
     return;
   }
   if (studio.bitmap && studioIsDirty() && !options.force
-    && !confirm("You have unsaved Studio edits. Replace this photo and discard them?")) return;
+    && !(await askConfirm("You have unsaved Studio edits. Replace this photo and discard them?"))) return;
   const openButton = $("studio-workbench").hidden ? $("open-photo-btn") : $("replace-photo-btn");
   setBusy(openButton, true, "Opening…");
   try {
@@ -1366,7 +1398,7 @@ function bindStudioEvents() {
     button.addEventListener("click", () => {
       if (button.dataset.flip === "h") studio.flipH = !studio.flipH;
       else studio.flipV = !studio.flipV;
-      button.setAttribute("aria-pressed", String(button.dataset.flip === "h" ? studio.flipH : studio.flipV)); pushStudioHistory();
+      button.setAttribute("aria-pressed", String(button.dataset.flip === "h" ? studio.flipH : studio.flipV)); if(studio.redactions.length){studio.redactions=[];toast("Blur areas cleared because the photo was flipped. Draw them again.","error");} pushStudioHistory();
       invalidatePreviewCache();
       scheduleStudioRender();
       scheduleThumbRefresh();
@@ -1728,7 +1760,7 @@ async function libraryBatch(action) {
   else if (action === "trash") await updateLibraryPhotos(ids, (r) => ({ trashed: !r.trashed }));
   else if (action === "album") { const album = await askTextEntry("Album name", "Add selected photos to album"); if (album?.trim()) await updateLibraryPhotos(ids, (r) => ({ albums: cleanStringList([...(r.albums || []), album.trim()]) })); }
   else if (action === "delete") {
-    if (!confirm(`Delete ${ids.length} photo(s) forever? This cannot be undone.`)) return;
+    if (!(await askConfirm(`Delete ${ids.length} photo(s) forever? This cannot be undone.`)) ) return;
     const deletedIds = [];
     try {
       for (const id of ids) {
@@ -1747,7 +1779,8 @@ async function libraryBatch(action) {
   else if (action === "export" || action === "share") {
     const files = [];
     for (const entry of entries) { const record = await libraryRecord(entry.id); const cleaned = await reencodeImageBlob(record.blob, { preferredType: record.type === "image/png" ? "image/png" : "image/jpeg", quality: 0.92, background: "#ffffff" }); files.push(new File([cleaned.blob], withCorrectExtension(record.name + "-clean", cleaned.blob.type), { type: cleaned.blob.type })); }
-    if (action === "share" && navigator.canShare?.({ files })) await navigator.share({ files, title: "ARJO Gallery photos" });
+    if (action === "share" && window.ArjNative?.shareBase64 && files.length===1) await shareBlob(files[0], files[0].name);
+    else if (action === "share" && navigator.canShare?.({ files })) await navigator.share({ files, title: "ARJO Gallery photos" });
     else files.forEach((file) => download(file, file.name));
     toast(`${files.length} metadata-clean cop${files.length === 1 ? "y" : "ies"} prepared`, "success");
   } else if (action === "vault") {
@@ -1773,6 +1806,8 @@ function settleTextEntry(value) {
   resolve?.(value);
 }
 function bindTextEntryEvents() {
+  $("confirm-ok").addEventListener("click", () => settleConfirm(true));
+  $("confirm-cancel").addEventListener("click", () => settleConfirm(false));
   modalGuards["text-entry-modal"] = () => { settleTextEntry(null); return true; };
   $("text-entry-submit").addEventListener("click", () => settleTextEntry($("text-entry-input").value));
   ["text-entry-back", "text-entry-close", "text-entry-cancel"].forEach((id) => $(id).addEventListener("click", () => settleTextEntry(null)));
@@ -2058,7 +2093,7 @@ async function commitVaultJournal(journal) {
   // Copy staged records over the live stores, one bounded record at a time.
   for (const id of journal.ids) {
     const record = await idbGet("vaultStaging", id);
-    if (!record) continue; // already copied before an interruption
+    if (!record) { const live = await idbGet("photos", id); if (!live) throw new Error("Vault recovery data is missing for one photo; recovery stopped and nothing was cleared."); continue; }
     await idbWriteStores([
       { store: "photos", value: record },
       { store: "vaultIndex", value: vaultIndexEntry(record) },
@@ -2143,7 +2178,7 @@ async function migrateVaultMetadata(key) {
       || record.photo?.size !== undefined || record.thumb?.type !== undefined;
     if (!leaks) continue;
     let meta = {};
-    try { meta = JSON.parse(await decryptText(key, record.meta, `meta:${id}`)); } catch { meta = {}; }
+    try { meta = JSON.parse(await decryptText(key, record.meta, `meta:${id}`)); } catch { failed++; continue; }
     const cleanMeta = {
       ...normalizePhotoMeta(meta),
       added: Number(meta.added) || record.added || 0,
@@ -2365,22 +2400,19 @@ async function ensureEncryptionSalt(pinRecord) {
 }
 
 async function encryptedRecordFromPlaintext(record, key) {
-  if (!(record.blob instanceof Blob) || !record.blob.type.startsWith("image/")) {
+  if (!(record.blob instanceof Blob) || (record.blob.type && !record.blob.type.startsWith("image/"))) {
     throw new Error("Legacy vault record does not contain a valid image Blob.");
   }
   const photoBlob = record.blob;
   let thumbBlob;
   if (typeof record.thumb === "string") {
-    if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(record.thumb)) {
-      throw new Error("Legacy vault thumbnail is not a valid image data URL.");
-    }
-    thumbBlob = dataUrlToBlob(record.thumb);
+    thumbBlob = /^data:image\/[a-z0-9.+-]+;base64,/i.test(record.thumb) ? dataUrlToBlob(record.thumb) : await makeThumbBlob(photoBlob);
   } else if (record.thumb instanceof Blob && record.thumb.type.startsWith("image/")) {
     thumbBlob = record.thumb;
   } else if (!record.thumb) {
     thumbBlob = await makeThumbBlob(photoBlob);
   } else {
-    throw new Error("Legacy vault thumbnail has an unsupported format.");
+    thumbBlob = await makeThumbBlob(photoBlob);
   }
   const [photo, thumb, name, meta] = await Promise.all([
     encryptBlob(key, photoBlob, `photo:${record.id}`),
@@ -2603,9 +2635,9 @@ function bindVaultEvents() {
     else if (ok) toast(`${ok} photo${ok > 1 ? "s" : ""} encrypted in the vault 🔐`, "success");
   });
 
-  $("vault-lock-btn").addEventListener("click", () => {
+  $("vault-lock-btn").addEventListener("click", async () => {
     if (studio.fromVault && studio.bitmap && studioIsDirty()
-      && !confirm("You have unsaved edits to a Vault photo in Studio. Locking clears that decrypted photo and discards the edits. Lock anyway?")) return;
+      && !(await askConfirm("You have unsaved edits to a Vault photo in Studio. Locking clears that decrypted photo and discards the edits. Lock anyway?"))) return;
     lockVault("Vault locked 🔒");
   });
   $("viewer-back").addEventListener("click", () => closeModal("viewer-modal"));
@@ -2614,7 +2646,7 @@ function bindVaultEvents() {
   $("viewer-share-btn").addEventListener("click", (event) => exportViewerPhoto(event, true));
   $("viewer-delete-btn").addEventListener("click", deleteViewerPhoto);
   $("viewer-favorite-btn").addEventListener("click", toggleViewerFavorite);
-  $("viewer-original-btn").addEventListener("click", async () => { if (!viewer.photo || !confirm("Export the original file? It may contain GPS and device metadata.")) return; download(await viewerBlob(viewer.photo), viewer.photo.name); });
+  $("viewer-original-btn").addEventListener("click", async () => { if (!viewer.photo || !(await askConfirm("Export the original file? It may contain GPS and device metadata.")) ) return; download(await viewerBlob(viewer.photo), viewer.photo.name); });
   $("viewer-zoom-btn").addEventListener("click", (event) => { const img = $("viewer-img"); const zoomed = img.classList.toggle("zoomed"); event.currentTarget.setAttribute("aria-pressed", String(zoomed)); });
   $("viewer-img").addEventListener("click", () => $("viewer-zoom-btn").click());
   $("vault-change-pin-btn").addEventListener("click", openPinChangeModal);
@@ -2838,7 +2870,7 @@ async function refreshVaultGate() {
   }
 }
 
-function lockVault(msg, options = {}) {
+function lockVault(msg, options = {}) { vault.lockEpoch=(vault.lockEpoch||0)+1;
   const wasUnlocked = vault.unlocked;
   vault.unlocked = false;
   vault.key = null;
@@ -3033,9 +3065,11 @@ async function viewerBlob(photo) {
   return record.blob;
 }
 async function openPhotoViewer(source, photo, list = [photo]) {
+  const epoch=vault.lockEpoch||0;
   try {
     viewer.source = source; viewer.photo = photo; viewer.list = list.length ? list : [photo];
     const blob = await viewerBlob(photo);
+    if (source==="vault" && (epoch!==(vault.lockEpoch||0) || !vault.unlocked)) return;
     clearViewerImage();
     viewer.objectUrl = URL.createObjectURL(blob);
     if (source === "vault") { vault.viewerObjectUrl = trackObjectUrl(viewer.objectUrl); }
@@ -3070,7 +3104,7 @@ async function exportViewerPhoto(event, share = false) {
 async function deleteViewerPhoto() {
   if (!viewer.photo) return;
   if (viewer.source === "vault") { try { assertVaultIdle(); } catch (error) { toast(error.message, "error"); return; } }
-  if (!confirm(`Delete “${viewer.photo.name}” ${viewer.source === "vault" ? "from the vault" : "from the Library"}? This cannot be undone.`)) return;
+  if (!(await askConfirm(`Delete “${viewer.photo.name}” ${viewer.source === "vault" ? "from the vault" : "from the Library"}? This cannot be undone.`)) ) return;
   const source = viewer.source;
   const id = viewer.photo.id;
   try {
@@ -3160,12 +3194,13 @@ async function changeVaultPin(event) {
     const ids = [];
     for (const id of await idbGetAllKeys("photos")) {
       const record = await idbGet("photos", id);
-      if (record?.encrypted) ids.push(id);
+      if (record) ids.push(id); // plaintext legacy included: commit deletes absent ids
     }
     // Verify every record decrypts with the current key before staging
     // anything, one record at a time (bounded memory).
     for (const id of ids) {
       const record = await idbGet("photos", id);
+      if (!record?.encrypted) { try { await encryptedRecordFromPlaintext(record, newKey); } catch { throw new Error("One legacy Vault photo could not be migrated, so the PIN was not changed and no photo was removed."); } continue; }
       try {
         await Promise.all([
           decryptBlob(oldKey, record.photo, `photo:${id}`),
@@ -3182,6 +3217,7 @@ async function changeVaultPin(event) {
     const updatedPin = { k: "pin", salt, encSalt, hash: await hashPin(next, salt), verifierIterations: VAULT_KDF_ITERATIONS, version: 2, failedAttempts: 0, lockedUntil: 0 };
     await replaceVaultJournaled("pin-change", ids, updatedPin, async (id) => {
       const record = await idbGet("photos", id);
+      if (!record?.encrypted) return encryptedRecordFromPlaintext(record, newKey);
       const [photoBlob, thumbBlob, name, meta] = await Promise.all([
         decryptBlob(oldKey, record.photo, `photo:${id}`),
         decryptBlob(oldKey, record.thumb, `thumb:${id}`),
@@ -3225,9 +3261,12 @@ async function changeVaultPin(event) {
 }
 async function exportVaultBackup() {
   if (!vault.unlocked) return;
-  if (!confirm("Export an encrypted vault backup? Anyone with the backup can try PINs offline, so store it securely and use a long PIN.")) return;
+  assertVaultIdle();
+  if (!(await askConfirm("Export an encrypted vault backup? Anyone with the backup can try PINs offline, so store it securely and use a long PIN.")) ) return;
   const pin = await idbGet("kv", "pin");
   if (!pin?.salt || !pin?.encSalt || !pin?.hash) throw new Error("Vault PIN material is missing, so no backup was exported. Your photos were not changed.");
+  const mig = await migratePlaintextVaultRecords(vault.key);
+  if (mig.failed) throw new Error("A legacy Vault photo could not be encrypted, so no backup was exported. Nothing was changed.");
   const ids = await idbGetAllKeys("photos");
   // Stream records into Blob parts one at a time instead of holding every
   // ciphertext plus one giant JSON string in memory. The finished backup
@@ -3236,7 +3275,7 @@ async function exportVaultBackup() {
   let first = true;
   for (const id of ids) {
     const record = await idbGet("photos", id);
-    if (!record?.encrypted) continue;
+    if (!record?.encrypted) throw new Error("A Vault record is not encrypted, so no backup was exported. Nothing was changed.");
     if (!record.photo?.iv || !record.photo?.ciphertext || !record.thumb?.iv || !record.thumb?.ciphertext || !record.name?.iv || !record.name?.ciphertext) {
       throw new Error("One Vault record is incomplete, so the backup was stopped and nothing was exported. That record was left untouched.");
     }
@@ -3254,7 +3293,7 @@ async function restoreVaultBackup(file) {
   const backup = validateVaultBackup(JSON.parse(await file.text()));
   const existing = await idbGet("kv", "pin");
   const when = backup.exportedAt ? ` exported ${new Date(backup.exportedAt).toLocaleString("en-US")}` : "";
-  if (existing && !confirm(`Replace the current vault with this backup${when} (${backup.records.length} encrypted photo(s))? The replacement is journaled and crash-safe. Export the current vault first if needed.`)) return;
+  if ((existing || (await idbGetAllKeys("photos")).length) && !(await askConfirm(`Replace the current vault with this backup${when} (${backup.records.length} encrypted photo(s))? The replacement is journaled and crash-safe. Export the current vault first if needed.`)) ) return;
   const byId = new Map(backup.records.map((record) => [record.id, record]));
   const pinRecord = { k: "pin", salt: backup.pin.salt, encSalt: backup.pin.encSalt, hash: backup.pin.hash, verifierIterations: Number(backup.pin.verifierIterations) || 150000, version: 2, failedAttempts: 0, lockedUntil: 0 };
   // Decode and stage one record at a time. Until the journal flips to
@@ -3523,10 +3562,13 @@ function bindSettingsEvents() {
     toast("Break-in report cleared.", "success");
   });
   let settingsSnapshot = "";
-  const closeSettings = (options = {}) => {
+  const closeSettings = async (options = {}) => {
     const force = options === true || options.force === true;
     const current = JSON.stringify([$("s-autolock").value, $("s-quality").value, $("s-density").value, $("s-sort").value]);
-    if (!force && current !== settingsSnapshot && !confirm("You have unsaved settings changes. Go back and discard them?")) return false;
+    if (!force && current !== settingsSnapshot && !(await askConfirm("You have unsaved settings changes. Go back and discard them?"))) {
+      if (options.fromHistory) { try { history.pushState({ view: currentView, modal: "settings-modal" }, "", "#" + currentView); } catch {} }
+      return false;
+    }
     closeModal("settings-modal", options === true ? {} : options);
     return true;
   };
