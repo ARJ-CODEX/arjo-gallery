@@ -282,7 +282,7 @@ test("license and documentation tell the truth", () => {
 });
 
 test("service worker is network-first, caches only successful same-origin GETs, and falls back offline", async () => {
-  assert.match(sw, /arjogallery-v11/);
+  assert.match(sw, /arjogallery-v12/);
   assert.match(sw, /response\.ok/);
   assert.match(sw, /url\.origin !== self\.location\.origin/);
 
@@ -302,7 +302,7 @@ test("service worker is network-first, caches only successful same-origin GETs, 
     fetch: async () => { throw new Error("offline"); },
     caches: {
       async open() { return cache; },
-      async keys() { return ["arjogallery-v1", "arjogallery-v11", "other-app-v3"]; },
+      async keys() { return ["arjogallery-v1", "arjogallery-v12", "other-app-v3"]; },
       async delete() { return true; },
       async match(request) { return request === "./" || request.url?.endsWith("/app.js") ? cachedResponse : undefined; },
     },
@@ -436,7 +436,7 @@ test("hostile vault backups are rejected before any mutation", () => {
   assert.throws(() => app.validateVaultBackup({ ...base, records: [{ id: "a", photo: payload, thumb: payload, name: payload }, { id: "a", photo: payload, thumb: payload, name: payload }] }), /duplicate/);
   assert.throws(() => app.validateVaultBackup({ ...base, records: [{ id: "a", photo: { iv: "<script>", ciphertext: "AAAA" }, thumb: payload, name: payload }] }), /incomplete/);
   assert.throws(() => app.validateVaultBackup({ ...base, records: [{ id: "x".repeat(200), photo: payload, thumb: payload, name: payload }] }), /incomplete/);
-  assert.match(js, /Decode and stage one record at a time/);
+  assert.match(js, /feed records into journal staging through a bounded/);
 });
 
 test("lock clears decrypted vault state and stale renders cannot repaint", () => {
@@ -562,8 +562,8 @@ test("vault journal recovery: staging rolls back, ready commits, malformed rolls
   assert.equal(app.vaultJournalAction(null), "none");
   assert.equal(app.vaultJournalAction({ state: "staging", ids: ["a"] }), "rollback");
   assert.equal(app.vaultJournalAction({ state: "ready", ids: ["a"], pin: { k: "pin" } }), "commit");
-  assert.equal(app.vaultJournalAction({ state: "ready", ids: "nope" }), "rollback");
-  assert.equal(app.vaultJournalAction({ state: "bogus" }), "rollback");
+  assert.equal(app.vaultJournalAction({ state: "ready", ids: "nope" }), "invalid");
+  assert.equal(app.vaultJournalAction({ state: "bogus" }), "invalid");
   // Journal machinery: staging store, ready flip, PIN swap with journal clear.
   assert.match(js, /createObjectStore\("vaultStaging"/);
   assert.match(js, /state: "ready"/);
@@ -630,7 +630,7 @@ test("narrow screens, large fonts, and guide/toast overlap are handled", () => {
 });
 
 test("android staging ships guide and service worker with branded adaptive icon", () => {
-  assert.match(workflow, /cp index\.html style\.css app\.js guide\.js sw\.js/);
+  assert.match(workflow, /cp index\.html style\.css app\.js guide\.js locale-en\.js sw\.js/);
   assert.match(workflow, /ic_launcher_background/);
   assert.match(workflow, /#0B0B0F/);
 });
@@ -705,7 +705,7 @@ test("readable text and touch targets have a floor", () => {
 });
 
 test("android staging copies guide, worker, guide text, and icons tolerantly", () => {
-  assert.match(workflow, /cp index\.html style\.css app\.js guide\.js sw\.js GUIDE\.md manifest\.json mobile\/www\//);
+  assert.match(workflow, /cp index\.html style\.css app\.js guide\.js locale-en\.js sw\.js GUIDE\.md LICENSE manifest\.json mobile\/www\//);
   assert.match(workflow, /for icon in icon\.png icon-192\.png icon-512\.png icon-maskable-512\.png apple-touch-icon\.png favicon\.ico icon\.svg/);
   assert.match(workflow, /Optional icon \$icon is missing/);
   assert.match(workflow, /icon\.png is missing; keeping default launcher icons/);

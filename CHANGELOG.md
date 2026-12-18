@@ -4,6 +4,14 @@ Official downloads: https://github.com/ARJ-CODEX/arjo-gallery/releases
 
 All notable changes to ARJO Gallery are documented here.
 
+## [1.0.7] - 2026-12-19
+- Vault journal recovery is serialized with PIN change/restore and a damaged or incomplete journal stops before changing anything, so a second tab can no longer roll back a live re-encryption and strand photos under the old key.
+- Encrypted backup export holds the vault lock for a consistent snapshot and streams large backups, restores, and shares instead of holding them whole in memory.
+- Blur areas are stored in photo coordinates and follow rotate, flip, crop, and straighten instead of shifting onto a different region.
+- Confirm dialogs trap focus, settings discard asks once, library thumbnails stay visible past 300 photos, batch and import results report partial failures and skipped files, and the exit warning covers unsaved settings and running vault operations.
+- Native share copies are unique, pruned, and cleared on vault lock; native save success is reported only after the file is actually saved.
+- CI no longer attaches a debug APK to tagged releases and includes every web asset.
+
 ## [1.0.6] - 2026-12-19
 - In-app confirm dialogs (Android WebView confirm was unreliable), native save to Pictures/Downloads and native share, FLAG_SECURE, allowBackup disabled.
 - Plaintext legacy vault records are included in PIN change and migrated before backup export instead of being lost/skipped.

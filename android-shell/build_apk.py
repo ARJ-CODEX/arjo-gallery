@@ -109,7 +109,7 @@ def main():
 
     aligned = WORK / "aligned.apk"
     run([BT / "zipalign", "-f", "-p", "4", unsigned, aligned])
-    dest = REPO / "release/ARJO-Gallery-1.0.6-android.apk"
+    dest = REPO / "release/ARJO-Gallery-1.0.7-android.apk"
     run([BT / "apksigner", "sign", "--ks", SIGN / "arj-release.keystore",
          "--ks-key-alias", "arj-release",
          "--ks-pass", f"file:{SIGN}/apksigner-pass.txt",
@@ -123,7 +123,7 @@ def main():
     run([BT / "zipalign", "-c", "-p", "4", dest])
     badging = subprocess.run([str(BT / "aapt2"), "dump", "badging", str(dest)],
                              env=env, check=True, capture_output=True, text=True).stdout
-    assert "versionCode='10006' versionName='1.0.6'" in badging, badging[:400]
+    assert "versionCode='10007' versionName='1.0.7'" in badging, badging[:400]
     assert "application-label:'ARJO Gallery'" in badging
     xml = subprocess.run([str(BT / "aapt2"), "dump", "xmltree", str(dest),
                           "--file", "AndroidManifest.xml"],

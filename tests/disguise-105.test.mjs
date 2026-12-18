@@ -34,8 +34,8 @@ test("manifest: one enabled launcher alias, rest disabled, labels carry the disg
     }
   }
   assert.equal(enabled, 1, "exactly one launcher alias enabled by default");
-  assert.match(manifest, /android:versionName="1\.0\.6"/);
-  assert.match(manifest, /android:versionCode="10006"/);
+  assert.match(manifest, /android:versionName="1\.0\.7"/);
+  assert.match(manifest, /android:versionCode="10007"/);
 });
 
 test("native bridge: whitelist, enable-first, DONT_KILL_APP", () => {

@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private ValueCallback<Uri[]> fileCb;
     private OnBackInvokedCallback backCb;
+    private ArjBridge bridge;
 
     private void closeFileCb(Uri[] value) {
         if (fileCb != null) {
@@ -109,15 +110,31 @@ public class MainActivity extends Activity {
             }
         }
         private File saveTmp; private OutputStream saveOut; private String saveName; private String saveMime;
+        private File shareTmp; private OutputStream shareOut; private String shareName; private String shareMime;
         private String safeName(String n){ String x=n==null?"file":n.replaceAll("[^A-Za-z0-9._ -]","_"); return x.isEmpty()||x.equals(".")||x.equals("..")?"file":x; }
+        private void closeQuietly(OutputStream out){ try{ if(out!=null) out.close(); }catch(Exception e){} }
+        private void deleteQuietly(File f){ try{ if(f!=null) f.delete(); }catch(Exception e){} }
+        // Decrypted share copies must not accumulate in cacheDir forever
+        // (Qwen V4): prune on launch and before each new share.
+        private void pruneShared(long maxAgeMs){
+            try{
+                File dir=new File(getCacheDir(),"shared");
+                File[] files=dir.listFiles();
+                if(files==null) return;
+                long cutoff=System.currentTimeMillis()-maxAgeMs;
+                for(File f:files){ if(f.isFile() && f.lastModified()<cutoff) f.delete(); }
+            }catch(Exception e){}
+        }
         @JavascriptInterface public boolean saveStart(String name,String mime){
+            if(saveOut!=null) return false; // one native save at a time
             try{ saveName=safeName(name); saveMime=mime==null?"application/octet-stream":mime;
                 saveTmp=File.createTempFile("export",".tmp",getCacheDir()); saveOut=new FileOutputStream(saveTmp); return true;
-            }catch(Exception e){ return false; } }
+            }catch(Exception e){ closeQuietly(saveOut); saveOut=null; deleteQuietly(saveTmp); saveTmp=null; return false; } }
         @JavascriptInterface public boolean saveChunk(String b64){
-            try{ if(saveOut==null) return false; saveOut.write(Base64.decode(b64,Base64.DEFAULT)); return true; }
+            try{ if(saveOut==null||b64==null||b64.length()>1048576) return false; saveOut.write(Base64.decode(b64,Base64.DEFAULT)); return true; }
             catch(Exception e){ return false; } }
         @JavascriptInterface public boolean saveFinish(){
+            Uri pendingUri=null;
             try{ if(saveOut==null||saveTmp==null) return false; saveOut.close(); saveOut=null;
                 boolean ok;
                 if(Build.VERSION.SDK_INT>=29){
@@ -126,30 +143,76 @@ public class MainActivity extends Activity {
                     Uri coll=saveMime.startsWith("image/")?MediaStore.Images.Media.EXTERNAL_CONTENT_URI:MediaStore.Downloads.EXTERNAL_CONTENT_URI;
                     v.put(MediaStore.MediaColumns.RELATIVE_PATH,saveMime.startsWith("image/")?Environment.DIRECTORY_PICTURES+"/ARJO Gallery":Environment.DIRECTORY_DOWNLOADS);
                     v.put(MediaStore.MediaColumns.IS_PENDING,1);
-                    Uri uri=getContentResolver().insert(coll,v); if(uri==null) return false;
-                    OutputStream out=getContentResolver().openOutputStream(uri);
+                    pendingUri=getContentResolver().insert(coll,v); if(pendingUri==null) return false;
+                    OutputStream out=getContentResolver().openOutputStream(pendingUri);
+                    if(out==null) throw new java.io.IOException("no output stream");
                     FileInputStream in=new FileInputStream(saveTmp); byte[] buf=new byte[65536]; int n;
-                    while((n=in.read(buf))>0) out.write(buf,0,n); in.close(); out.close();
-                    v.clear(); v.put(MediaStore.MediaColumns.IS_PENDING,0); getContentResolver().update(uri,v,null,null); ok=true;
+                    try{ while((n=in.read(buf))>0) out.write(buf,0,n); } finally { in.close(); out.close(); }
+                    v.clear(); v.put(MediaStore.MediaColumns.IS_PENDING,0);
+                    ok=getContentResolver().update(pendingUri,v,null,null)>0;
+                    if(ok) pendingUri=null;
                 } else {
+                    // API 24-28: app-specific Downloads (no broad storage
+                    // permission). The UI says "saved on this device", never
+                    // claims public Downloads/Pictures here (Qwen V5).
                     File dir=getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS); if(dir==null) dir=getFilesDir();
-                    File dest=new File(dir,saveName); FileInputStream in=new FileInputStream(saveTmp);
-                    OutputStream out=new FileOutputStream(dest); byte[] buf=new byte[65536]; int n;
-                    while((n=in.read(buf))>0) out.write(buf,0,n); in.close(); out.close(); ok=dest.length()>0||saveTmp.length()==0;
+                    File dest=new File(dir,saveName);
+                    File tmpDest=File.createTempFile("save",".part",dir);
+                    FileInputStream in=new FileInputStream(saveTmp);
+                    FileOutputStream out=new FileOutputStream(tmpDest); byte[] buf=new byte[65536]; int n;
+                    try{ while((n=in.read(buf))>0) out.write(buf,0,n); out.getFD().sync(); }
+                    finally { in.close(); out.close(); }
+                    if(tmpDest.length()!=saveTmp.length()){ deleteQuietly(tmpDest); ok=false; }
+                    else {
+                        // Replace only after the copy is complete and verified:
+                        // a failed save never truncates the previous good file.
+                        if(dest.exists() && !dest.delete()){ deleteQuietly(tmpDest); ok=false; }
+                        else {
+                            ok=tmpDest.renameTo(dest);
+                            if(ok) android.media.MediaScannerConnection.scanFile(MainActivity.this,new String[]{dest.getAbsolutePath()},new String[]{saveMime},null);
+                            else deleteQuietly(tmpDest);
+                        }
+                    }
                 }
-                saveTmp.delete(); saveTmp=null; return ok;
-            }catch(Exception e){ return false; } }
-        @JavascriptInterface public void saveAbort(){ try{ if(saveOut!=null)saveOut.close(); }catch(Exception e){} saveOut=null; if(saveTmp!=null)saveTmp.delete(); saveTmp=null; }
-        @JavascriptInterface public boolean shareBase64(String name,String mime,String b64){
-            try{ File dir=new File(getCacheDir(),"shared"); dir.mkdirs();
-                String fn=safeName(name); File f=new File(dir,fn);
-                OutputStream out=new FileOutputStream(f); out.write(Base64.decode(b64,Base64.DEFAULT)); out.close();
+                return ok;
+            }catch(Exception e){
+                if(pendingUri!=null){ try{ getContentResolver().delete(pendingUri,null,null); }catch(Exception ignored){} }
+                return false;
+            } finally {
+                closeQuietly(saveOut); saveOut=null; deleteQuietly(saveTmp); saveTmp=null;
+            } }
+        @JavascriptInterface public void saveAbort(){ closeQuietly(saveOut); saveOut=null; deleteQuietly(saveTmp); saveTmp=null; }
+        @JavascriptInterface public boolean shareStart(String name,String mime){
+            if(shareOut!=null) return false;
+            try{ pruneShared(10*60*1000L);
+                shareName=safeName(name); shareMime=mime==null?"*/*":mime;
+                shareTmp=File.createTempFile("share",".tmp",getCacheDir()); shareOut=new FileOutputStream(shareTmp); return true;
+            }catch(Exception e){ closeQuietly(shareOut); shareOut=null; deleteQuietly(shareTmp); shareTmp=null; return false; } }
+        @JavascriptInterface public boolean shareChunk(String b64){
+            try{ if(shareOut==null||b64==null||b64.length()>1048576) return false; shareOut.write(Base64.decode(b64,Base64.DEFAULT)); return true; }
+            catch(Exception e){ return false; } }
+        @JavascriptInterface public boolean shareFinish(){
+            try{ if(shareOut==null||shareTmp==null) return false; shareOut.close(); shareOut=null;
+                File dir=new File(getCacheDir(),"shared"); dir.mkdirs();
+                // Unique name per share: a second share never overwrites a
+                // file the previous receiver may still be reading.
+                String fn=System.currentTimeMillis()+"-"+shareName;
+                File dest=new File(dir,fn);
+                if(!shareTmp.renameTo(dest)){
+                    FileInputStream in=new FileInputStream(shareTmp); OutputStream out=new FileOutputStream(dest);
+                    byte[] buf=new byte[65536]; int n;
+                    try{ while((n=in.read(buf))>0) out.write(buf,0,n); } finally { in.close(); out.close(); }
+                    deleteQuietly(shareTmp);
+                }
+                shareTmp=null;
                 Uri uri=Uri.parse("content://io.github.arjcodex.arjogallery.share/"+Uri.encode(fn));
-                Intent i=new Intent(Intent.ACTION_SEND); i.setType(mime==null?"*/*":mime);
+                Intent i=new Intent(Intent.ACTION_SEND); i.setType(shareMime);
                 i.putExtra(Intent.EXTRA_STREAM,uri); i.setClipData(android.content.ClipData.newRawUri("",uri)); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 runOnUiThread(new Runnable(){public void run(){ startActivity(Intent.createChooser(i,"Share photo")); }});
                 return true;
-            }catch(Exception e){ return false; } }
+            }catch(Exception e){ closeQuietly(shareOut); shareOut=null; deleteQuietly(shareTmp); shareTmp=null; return false; } }
+        @JavascriptInterface public void shareAbort(){ closeQuietly(shareOut); shareOut=null; deleteQuietly(shareTmp); shareTmp=null; }
+        @JavascriptInterface public void clearShared(){ pruneShared(0); }
 
     }
 
@@ -182,7 +245,9 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setGeolocationEnabled(false);
         if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
-        web.addJavascriptInterface(new ArjBridge(), "ArjNative");
+        bridge = new ArjBridge();
+        bridge.pruneShared(0);
+        web.addJavascriptInterface(bridge, "ArjNative");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 String u = r.getUrl().toString();
