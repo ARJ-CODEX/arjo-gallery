@@ -10,11 +10,11 @@
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.3 (2026-12-17)
+**Current version:** 1.0.5 (2026-12-18)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.3`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.5`)
 
-Version 1.0.3 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.3-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.0.5 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.5-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 
@@ -54,6 +54,7 @@ See the complete guide in `GUIDE.md` or select **Guide** inside the app. Researc
 - ⬇ **Metadata-clean exports** — Studio, Privacy, and Vault exports decode the pixels and encode a new JPEG or PNG; the original file is never downloaded as a “clean” copy
 - 🔍 **JPEG EXIF inspector** — shows readable GPS, device, timestamp, and camera-setting tags when present
 - 🔐 **Encrypted vault** — photos, thumbnails, and names are encrypted at rest with AES-GCM; the key is derived from the PIN with PBKDF2 and kept only in memory while unlocked. Separate index/thumbnail stores keep large vaults responsive: the grid never loads every photo ciphertext, and names/thumbnails decrypt with bounded parallelism
+- 🕶️ **Launcher disguise + break-in report (free)** — switch the Android home-screen icon **and name** to another A.R.J app (CalcForge Lite, NoteForge, TaskForge, ARJO Music, HealthForge) from Settings; failed vault PIN attempts are timestamped on-device and reported after unlock. Features competitors charge for, included free; see `docs/COMPETITOR_DISSECTION.md`
 - 🧭 **Clear navigation** — main menu tabs, Back/Close controls, Escape handling, browser-history support, and native Android back handling when the Capacitor App plugin is available
 - **Honest storage states** — full or blocked storage is reported as such (never as an empty library, PIN setup, or a successful save), and one corrupt record cannot break the Library or Vault grid
 - **Smooth interaction** — glossy red-led ARJO identity, transform/opacity transitions with entrance motion capped to the first screenful of grid cells, cached Library/Vault grid rendering, display-resolution Studio preview with `requestAnimationFrame` throttling, and complete `prefers-reduced-motion` support (animation and transform states off)

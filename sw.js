@@ -4,9 +4,9 @@
    cached, and only this app's caches are ever cleaned up: other apps on the
    same origin keep their caches. */
 
-const CACHE = "arjogallery-v9";
+const CACHE = "arjogallery-v11";
 const CORE_ASSETS = ["./", "index.html", "style.css", "app.js", "guide.js", "manifest.json"];
-const OPTIONAL_ASSETS = ["icon.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png", "favicon.ico", "icon.svg"];
+const OPTIONAL_ASSETS = ["icon.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png", "favicon.ico", "icon.svg", "disguise/calculator.png", "disguise/notes.png", "disguise/tasks.png", "disguise/music.png", "disguise/health.png"];
 const CACHEABLE = new Set([...CORE_ASSETS, ...OPTIONAL_ASSETS]);
 
 function assetName(url) {

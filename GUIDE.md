@@ -5,11 +5,11 @@ ARJO Gallery is an offline photo library, photo studio, privacy tool, and encryp
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.3 (2026-12-17)
+**Current version:** 1.0.5 (2026-12-18)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.3`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.5`)
 
-Version 1.0.3 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.3-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.0.5 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.5-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 
@@ -60,6 +60,8 @@ Version 1.0.3 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.3
 ## Settings and navigation
 
 - Settings controls vault auto-lock, default export quality, Library grid density, and default sort. Unsaved settings ask before discarding.
+- **Launcher disguise (Android app):** Settings → Launcher disguise changes the home-screen icon **and name** to another A.R.J app — CalcForge Lite, NoteForge, TaskForge, ARJO Music, or HealthForge — so the private gallery does not announce itself. Photos, vault, and PIN are untouched, and switching back to ARJO Gallery is one tap. Some launchers refresh the icon after a few seconds. Android Settings → Apps still lists the real package; the disguise protects against casual glances, not a determined search of the unlocked phone.
+- **Break-in report:** failed vault PIN attempts are timestamped on this device and shown after the next successful unlock and in Settings, where the report can be cleared. Only times are stored — never the typed PIN, and no photo is taken.
 - Main menu: Library, Studio, Vault, Privacy. Keyboard shortcuts 1–4 switch views when not typing. Arrow keys move between focused tabs. Escape closes the current viewer/modal or goes back. If your system requests reduced motion, ARJO Gallery turns off animation and movement effects.
 - The in-app **Guide** button opens this complete guide offline. Back, Close, Escape, and browser/Android back close the guide and return focus to where you were; keyboard shortcuts do not switch views behind the guide or an open dialog.
 

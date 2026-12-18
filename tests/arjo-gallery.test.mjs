@@ -282,7 +282,7 @@ test("license and documentation tell the truth", () => {
 });
 
 test("service worker is network-first, caches only successful same-origin GETs, and falls back offline", async () => {
-  assert.match(sw, /arjogallery-v9/);
+  assert.match(sw, /arjogallery-v11/);
   assert.match(sw, /response\.ok/);
   assert.match(sw, /url\.origin !== self\.location\.origin/);
 
@@ -302,7 +302,7 @@ test("service worker is network-first, caches only successful same-origin GETs, 
     fetch: async () => { throw new Error("offline"); },
     caches: {
       async open() { return cache; },
-      async keys() { return ["arjogallery-v1", "arjogallery-v9", "other-app-v3"]; },
+      async keys() { return ["arjogallery-v1", "arjogallery-v11", "other-app-v3"]; },
       async delete() { return true; },
       async match(request) { return request === "./" || request.url?.endsWith("/app.js") ? cachedResponse : undefined; },
     },
@@ -507,7 +507,7 @@ test("grid rendering is batched, cached, and entrance motion is capped", () => {
   // Only the first screenful of cells animates in, with a capped stagger.
   assert.match(css, /\.vault-cell\.cell-enter \{ animation: panel-in/);
   assert.match(js, /CELL_ENTER_LIMIT = 24/);
-  assert.match(js, /markCellEnter\(button, index\)/);
+  assert.match(js, /markCellEnter\(button, index, photo\.id/);
   // Cells own a square aspect ratio; content-visibility row sizing caused
   // tall-strip cells, so it is explicitly disabled for grid items.
   assert.match(css, /\.vault-cell \{ display: block; aspect-ratio: 1 \/ 1;/);

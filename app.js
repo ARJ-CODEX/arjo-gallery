@@ -1251,7 +1251,7 @@ async function loadStudioFile(file, options = {}) {
     studio.flipH = false;
     studio.flipV = false;
     studio.crop = "free"; studio.cropX = 50; studio.cropY = 50; studio.straighten = 0;
-    studio.caption = ""; studio.captionPosition = "bottom"; studio.captionSize = 42; studio.redactions = []; studio.redacting = false;
+    studio.caption = ""; studio.captionPosition = "bottom"; studio.captionSize = 42; studio.redactions = []; studio.redacting = false; $("edit-canvas")?.classList.remove("redacting"); $("redact-btn")?.setAttribute("aria-pressed", "false");
     studio.history = []; studio.future = [];
     studio.comparing = false;
     invalidatePreviewCache();
@@ -1392,7 +1392,7 @@ function bindStudioEvents() {
   $("caption-position").addEventListener("change", (event) => { studio.captionPosition = event.target.value; pushStudioHistory(); scheduleStudioRender(); });
   $("caption-size").addEventListener("input", (event) => { studio.captionSize = Number(event.target.value); scheduleStudioRender(); });
   $("caption-size").addEventListener("change", pushStudioHistory);
-  $("redact-btn").addEventListener("click", (event) => { studio.redacting = !studio.redacting; event.currentTarget.setAttribute("aria-pressed", String(studio.redacting)); toast(studio.redacting ? "Drag on the photo to blur a private area." : "Blur tool off."); });
+  $("redact-btn").addEventListener("click", (event) => { studio.redacting = !studio.redacting; event.currentTarget.setAttribute("aria-pressed", String(studio.redacting)); $("edit-canvas").classList.toggle("redacting", studio.redacting); toast(studio.redacting ? "Drag on the photo to blur a private area." : "Blur tool off."); });
   $("redact-clear-btn").addEventListener("click", () => { studio.redactions = []; pushStudioHistory(); scheduleStudioRender(); });
   let redactStart = null;
   const canvas = $("edit-canvas");
@@ -1472,7 +1472,7 @@ async function exportPhoto(event) {
 
 
 /* ================= library ================= */
-const library = { photos: [], selected: new Set(), selecting: false, shown: PAGE_SIZE, thumbUrls: new Map(), loaded: false, renderGen: 0, loadError: null };
+const library = { photos: [], selected: new Set(), selecting: false, shown: PAGE_SIZE, thumbUrls: new Map(), loaded: false, renderGen: 0, loadError: null, seenEnterIds: new Set() };
 const LIBRARY_THUMB_CACHE_LIMIT = 300;
 /* Library index entries carry organization metadata only — never the full
    photo blob. Full records stay in "library", thumbnails in "libraryThumbs",
@@ -1558,7 +1558,10 @@ function refreshAlbumSelect(select, albums) {
   select.replaceChildren(new Option("All albums", ""), ...albums.map((album) => new Option(album, album)));
   select.value = albums.includes(selected) ? selected : "";
 }
-function markCellEnter(button, index) {
+function markCellEnter(button, index, id, seen) {
+  // Entrance animation only for genuinely new cells: search/filter/sort
+  // re-renders must not replay it for cells already shown (Qwen C2).
+  if (seen && id) { if (seen.has(id)) return; seen.add(id); if (seen.size > 2000) seen.clear(), seen.add(id); }
   if (index >= CELL_ENTER_LIMIT) return;
   button.classList.add("cell-enter");
   button.style.setProperty("--enter-delay", `${Math.min(index, 12) * 24}ms`);
@@ -1652,7 +1655,7 @@ async function renderLibrary(options = {}) {
     const button = document.createElement("button"); button.type = "button"; button.className = "vault-cell library-cell" + (library.selected.has(photo.id) ? " selected" : "");
     button.dataset.photoId = photo.id;
     button.dataset.photoName = photo.name;
-    markCellEnter(button, index);
+    markCellEnter(button, index, photo.id, library.seenEnterIds);
     button.setAttribute("aria-label", `${library.selecting ? "Select" : "Open"} ${photo.name}`);
     button.setAttribute("aria-pressed", String(library.selected.has(photo.id)));
     const img = document.createElement("img"); const url = library.thumbUrls.get(photo.id); if (url) img.src = url; img.alt = ""; img.width = 360; img.height = 360;
@@ -2312,6 +2315,7 @@ const vault = {
   indexLoaded: false,
   thumbUrls: new Map(),
   operation: null,
+  seenEnterIds: new Set(),
 };
 
 // Any vault write invalidates the decrypted index cache; thumbnail object
@@ -2440,6 +2444,21 @@ function lockoutDelayMs(failedAttempts) {
   return Math.min(15 * 60 * 1000, 30000 * 2 ** (failedAttempts - 3));
 }
 
+/* Break-in report (free clean-room equivalent of paid vault alerts):
+   timestamps of failed PIN attempts only — never the typed PIN, no photo. */
+const INTRUDER_LOG_KEY = "intruder-log";
+const INTRUDER_LOG_CAP = 20;
+async function recordIntruderAttempt(now = Date.now()) {
+  const existing = await idbGet("kv", INTRUDER_LOG_KEY).catch(() => null);
+  const attempts = Array.isArray(existing?.attempts) ? existing.attempts.filter(Number.isFinite) : [];
+  attempts.push(now);
+  await idbPut("kv", { k: INTRUDER_LOG_KEY, attempts: attempts.slice(-INTRUDER_LOG_CAP) });
+}
+async function readIntruderLog() {
+  const existing = await idbGet("kv", INTRUDER_LOG_KEY).catch(() => null);
+  return Array.isArray(existing?.attempts) ? existing.attempts.filter(Number.isFinite) : [];
+}
+
 function bindVaultEvents() {
   $("pin-create-btn").addEventListener("click", async (event) => {
     const pin = $("pin-new").value.trim();
@@ -2514,6 +2533,7 @@ function bindVaultEvents() {
           lockedUntil: delay ? Date.now() + delay : 0,
         };
         await idbPut("kv", record).catch(() => {});
+        await recordIntruderAttempt().catch(() => {});
         return { error: delay
           ? `Wrong PIN. Vault locked for ${Math.ceil(delay / 1000)} seconds.`
           : "Wrong PIN." };
@@ -2536,6 +2556,10 @@ function bindVaultEvents() {
         return;
       }
       await unlockVault(pin, outcome.record);
+      const intruderAttempts = await readIntruderLog();
+      if (intruderAttempts.length) {
+        toast(`🚨 Break-in report: ${intruderAttempts.length} failed PIN attempt${intruderAttempts.length === 1 ? "" : "s"} recorded. See Settings to review or clear.`, "error");
+      }
     } catch (error) {
       console.error(error);
       vaultMsg(storageErrorMessage(error, "Could not unlock the vault. Your stored photos were not changed."), "err");
@@ -2712,14 +2736,17 @@ function clearViewerImage() {
 const TAB_ID = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 let syncChannel = null;
 function broadcastSync(type, detail = {}) {
-  const message = { type, detail, tab: TAB_ID, at: Date.now() };
+  const message = { type, detail, tab: TAB_ID, at: Date.now(), mid: `${TAB_ID}:${Date.now()}:${Math.random()}` };
   try { syncChannel?.postMessage(message); } catch {}
   // Storage-event fallback for engines without BroadcastChannel. The value
   // carries no photo data, only the event type and affected record ids.
   safeStorageSet("ag-sync", JSON.stringify(message));
 }
+const seenSyncIds = new Set();
 function handleSyncMessage(message) {
   if (!message || message.tab === TAB_ID) return;
+  // BroadcastChannel + storage fallback can both deliver: handle once.
+  if (message.mid) { if (seenSyncIds.has(message.mid)) return; seenSyncIds.add(message.mid); if (seenSyncIds.size > 200) seenSyncIds.clear(), seenSyncIds.add(message.mid); }
   const detail = message.detail || {};
   if (message.type === "vault-lock") {
     if (vault.unlocked) lockVault("Vault locked in another tab 🔒", { broadcast: false });
@@ -2963,7 +2990,7 @@ async function renderVaultGrid() {
     const url = vault.thumbUrls.get(photo.id);
     const li = document.createElement("li");
     const button = document.createElement("button"); button.type = "button"; button.className = "vault-cell";
-    markCellEnter(button, index);
+    markCellEnter(button, index, photo.id, vault.seenEnterIds);
     // A corrupt/missing thumbnail must not hide the photo: render a labeled
     // placeholder cell so it can still be opened, exported, or deleted.
     button.setAttribute("aria-label", url ? `Open vault photo ${photo.name}` : `Open vault photo ${photo.name} (thumbnail unavailable)`);
@@ -3391,6 +3418,81 @@ function bindProEvents() {
   });
 }
 
+/* ================= launcher disguise =================
+   Free clean-room equivalent of the paid disguise icon/name in vault
+   competitors. Icons and names are A.R.J's own apps; the Android shell
+   switches activity-alias components (icon + label together). */
+const LAUNCHER_DISGUISES = [
+  { key: "gallery", label: "ARJO Gallery", icon: "icon-192.png" },
+  { key: "calculator", label: "CalcForge Lite", icon: "disguise/calculator.png" },
+  { key: "notes", label: "NoteForge", icon: "disguise/notes.png" },
+  { key: "tasks", label: "TaskForge", icon: "disguise/tasks.png" },
+  { key: "music", label: "ARJO Music", icon: "disguise/music.png" },
+  { key: "health", label: "HealthForge", icon: "disguise/health.png" },
+];
+
+function currentLauncherDisguise() {
+  try {
+    const key = window.ArjNative?.getLauncherDisguise?.();
+    if (LAUNCHER_DISGUISES.some((d) => d.key === key)) return key;
+  } catch { /* native bridge unavailable */ }
+  return safeStorageGet("ag-disguise") || "gallery";
+}
+
+function renderLauncherDisguises() {
+  const grid = $("disguise-grid");
+  if (!grid) return;
+  const native = typeof window.ArjNative?.setLauncherDisguise === "function";
+  const current = currentLauncherDisguise();
+  grid.replaceChildren(...LAUNCHER_DISGUISES.map((disguise) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "disguise-opt";
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", String(disguise.key === current));
+    button.disabled = !native;
+    const img = document.createElement("img");
+    img.src = disguise.icon;
+    img.alt = "";
+    img.width = 52;
+    img.height = 52;
+    img.loading = "lazy";
+    const label = document.createElement("span");
+    label.textContent = disguise.label;
+    button.append(img, label);
+    button.addEventListener("click", () => {
+      let ok = false;
+      try { ok = window.ArjNative.setLauncherDisguise(disguise.key) === true; } catch { ok = false; }
+      const msg = $("disguise-msg");
+      if (ok) {
+        safeStorageSet("ag-disguise", disguise.key);
+        msg.textContent = `Home-screen icon and name are now “${disguise.label}”. Some launchers refresh after a few seconds.`;
+        msg.className = "insight ok";
+        toast(`Launcher disguise: ${disguise.label} 🕶️`, "success");
+      } else {
+        msg.textContent = "The launcher could not be changed on this device. The current icon was kept.";
+        msg.className = "insight err";
+      }
+      renderLauncherDisguises();
+    });
+    return button;
+  }));
+  if (!native) {
+    const msg = $("disguise-msg");
+    msg.textContent = "Launcher disguise works in the Android app; it cannot change a browser or desktop icon.";
+    msg.className = "insight";
+  }
+}
+
+async function renderIntruderReport() {
+  const info = $("intruder-info");
+  if (!info) return;
+  const attempts = await readIntruderLog();
+  info.textContent = attempts.length
+    ? `${attempts.length} failed vault PIN attempt${attempts.length === 1 ? "" : "s"} recorded. Last: ${new Date(attempts[attempts.length - 1]).toLocaleString()}.`
+    : "No failed vault PIN attempts recorded.";
+}
+
 /* ================= settings ================= */
 
 function bindSettingsEvents() {
@@ -3411,7 +3513,14 @@ function bindSettingsEvents() {
       $("storage-used").textContent = "unavailable";
     }
     settingsSnapshot = JSON.stringify([$("s-autolock").value, $("s-quality").value, $("s-density").value, $("s-sort").value]);
+    renderLauncherDisguises();
+    renderIntruderReport().catch(() => {});
     openModal("settings-modal");
+  });
+  $("intruder-clear")?.addEventListener("click", async () => {
+    await idbDelete("kv", INTRUDER_LOG_KEY).catch(() => {});
+    await renderIntruderReport().catch(() => {});
+    toast("Break-in report cleared.", "success");
   });
   let settingsSnapshot = "";
   const closeSettings = (options = {}) => {
@@ -3470,6 +3579,7 @@ function bindNativeBackButton() {
 }
 
 async function init() {
+  document.body.dataset.density = safeStorageGet("ag-density") || "comfortable";
   bindNavigationEvents();
   bindTextEntryEvents();
   bindLibraryEvents();

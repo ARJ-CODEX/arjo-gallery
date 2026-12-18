@@ -4,6 +4,16 @@ Official downloads: https://github.com/ARJ-CODEX/arjo-gallery/releases
 
 All notable changes to ARJO Gallery are documented here.
 
+## [1.0.5] - 2026-12-18
+
+- Launcher disguise (free): Settings can switch the Android home-screen icon **and name** to another A.R.J app — CalcForge Lite, NoteForge, TaskForge, ARJO Music, or HealthForge — via activity-alias components; exactly one launcher entry is enabled at a time and switching never kills the running app or touches photos/vault/PIN.
+- Break-in report (free): failed vault PIN attempts are timestamped on-device (capped at 20), shown after unlock and in Settings with a clear action; no PIN is stored and no photo is taken.
+- Competitor dissection recorded in `docs/COMPETITOR_DISSECTION.md` (clean-room; paid vault features made free, honest limits stated).
+
+## [1.0.4] - 2026-12-18
+
+- Qwen review fixes: edit canvas allows page scroll unless Blur is active; grid entrance animation only for new cells; cross-tab sync messages handled once; density applied at startup; stronger tab/primary contrast.
+
 ## [1.0.3] - 2026-12-17
 
 - Back law: Back on the main screen and closing the desktop window now ask Stay or Exit first, with a clear warning when unsaved work or a running operation would be lost. Internal Back stays immediate unless a form has unsaved changes.

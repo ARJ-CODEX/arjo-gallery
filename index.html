@@ -327,6 +327,18 @@
         <label>Default sort<select id="s-sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Name A–Z</option><option value="size">Largest first</option></select></label>
       </div>
       <p class="hint-line">Storage used: <span id="storage-used">…</span> — everything stays in this app's sandbox.</p>
+      <section class="pro-panel" aria-labelledby="disguise-title">
+        <h3 class="panel-title" id="disguise-title">🕶️ Launcher disguise</h3>
+        <p class="hint-line">Change the home-screen icon <b>and name</b> to another A.R.J app, so the private gallery does not announce itself. Your photos, vault, and PIN are untouched. Some launchers take a few seconds to refresh the icon.</p>
+        <div class="disguise-grid" id="disguise-grid" role="radiogroup" aria-label="Launcher icon and name"></div>
+        <p class="insight" id="disguise-msg" role="status"></p>
+      </section>
+      <section class="pro-panel" aria-labelledby="intruder-title">
+        <h3 class="panel-title" id="intruder-title">🚨 Break-in report</h3>
+        <p class="hint-line" id="intruder-info">No failed vault PIN attempts recorded.</p>
+        <div class="form-row"><button class="btn btn-ghost btn-small" id="intruder-clear" type="button">Clear report</button></div>
+        <p class="hint-line">Only the time of each failed attempt is stored on this device — never the PIN that was typed, and no photo is taken.</p>
+      </section>
       <section class="pro-panel" aria-labelledby="pro-title">
         <h3 class="panel-title" id="pro-title">★ ARJO Gallery Pro &amp; Support</h3>
         <p class="hint-line">The free version is complete for everyday use: Library, Studio, encrypted Vault, and Privacy tools are not locked. Pro is a planned paid tier for supporters (priority features and cloud-free extras). <b>No payment is taken in this version</b> — sponsor and crypto payment options are not configured yet and stay disabled below. License activation is also not available yet because no license verifier is configured; the form below only checks key format and grants nothing.</p>
