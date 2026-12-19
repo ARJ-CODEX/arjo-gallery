@@ -21,7 +21,7 @@
 
 - IndexedDB `getAll()` on a store containing photo ciphertext forces every original into memory for a grid render. ARJO Gallery therefore keeps three stores (full records, encrypted index, encrypted thumbnails), lists by index, pages thumbnails, and loads one photo ciphertext on demand. Key-only scans (`getAllKeys`) drive migration, PIN change, backup, and restore so those flows hold one record at a time.
 - WebCrypto operations are parallelized with a fixed bound (8) rather than `Promise.all` over a whole page/collection, capping plaintext buffers and object URLs on low-memory phones.
-- PIN change is two-phase (verify-all, then rewrite one by one, PIN record last). It is still not crash-atomic across records; the guide tells users to export an encrypted backup first and keep the tab open. A wrapped-data-key design would make PIN change O(1) and is the honest future step, not claimed as done.
+- PIN change verifies all records, stages re-encrypted records in the journal store, then commits idempotently; recovery rolls back or finishes after a crash. A wrapped-data-key design would make PIN change O(1) and remains a possible future step, not claimed as done.
 - Header-first dimension checks (PNG IHDR, JPEG SOF, GIF, WebP VP8/VP8L/VP8X) reject >80 MP rasters before decoder allocation when parseable; unparseable headers still go through the decoder check.
 
 ## Limits

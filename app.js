@@ -154,7 +154,7 @@ function filterSortPhotos(photos, options = {}) {
   const sort = options.sort || "newest";
   const out = (Array.isArray(photos) ? photos : []).filter((photo) => {
     const meta = normalizePhotoMeta(photo.meta || photo);
-    if (filter === "favorites" && !meta.favorite) return false;
+    if (filter === "favorites" && (!meta.favorite || meta.archived || meta.trashed)) return false;
     if (filter === "archived" && (!meta.archived || meta.trashed)) return false;
     if (filter === "trash" && !meta.trashed) return false;
     if (filter === "all" && (meta.archived || meta.trashed) && options.includeHidden !== true) return false;
@@ -194,11 +194,22 @@ function bytesToBase64(bytes) {
   for (let i = 0; i < view.length; i += 32768) binary += String.fromCharCode(...view.subarray(i, i + 32768));
   return btoa(binary);
 }
+const MAX_BACKUP_PAYLOAD_B64 = 140 * 1024 * 1024;
 function base64ToBytes(value) {
-  if (typeof value !== "string" || value.length > 80 * 1024 * 1024 || !/^[A-Za-z0-9+/=]+$/.test(value)) throw new Error("Backup contains invalid encoded data.");
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  if (typeof value !== "string" || value.length > MAX_BACKUP_PAYLOAD_B64 || !/^[A-Za-z0-9+/=]+$/.test(value)) throw new Error("Backup contains invalid encoded data.");
+  // Chunked decode aligned with the 140M export cap: a backup the app
+  // exported must always be restorable (no 80M decode cliff).
+  const out = [];
+  let total = 0;
+  for (let i = 0; i < value.length; i += 4 * 1024 * 1024) {
+    const binary = atob(value.slice(i, i + 4 * 1024 * 1024));
+    const bytes = new Uint8Array(binary.length);
+    for (let j = 0; j < binary.length; j++) bytes[j] = binary.charCodeAt(j);
+    out.push(bytes); total += bytes.length;
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const part of out) { bytes.set(part, offset); offset += part.length; }
   return bytes;
 }
 /* Bounded parallelism: decrypt/encrypt work overlaps without holding an
@@ -273,7 +284,7 @@ function validateVaultBackup(value) {
   const payloadOk = (payload, required) => {
     if (!payload) return !required;
     return typeof payload.iv === "string" && payload.iv.length <= 64 && /^[A-Za-z0-9+/=]+$/.test(payload.iv)
-      && typeof payload.ciphertext === "string" && payload.ciphertext.length <= 80 * 1024 * 1024 && /^[A-Za-z0-9+/=]+$/.test(payload.ciphertext);
+      && typeof payload.ciphertext === "string" && payload.ciphertext.length <= MAX_BACKUP_PAYLOAD_B64 && /^[A-Za-z0-9+/=]+$/.test(payload.ciphertext);
   };
   for (const record of value.records) {
     if (!record || typeof record.id !== "string" || !record.id || record.id.length > 128 || seen.has(record.id)
@@ -293,6 +304,7 @@ function createVaultBackupParser() {
   let buffer = "";
   let header = null;
   let done = false;
+  let scan = null; // resume position/state for an incomplete record (no quadratic rescan)
   const seen = new Set();
   function extract() {
     const records = [];
@@ -316,8 +328,10 @@ function createVaultBackupParser() {
       if (!buffer) break;
       if (buffer[0] === "]") { done = true; buffer = buffer.slice(1); break; }
       if (buffer[0] !== "{") throw new Error("Backup record list is invalid.");
-      let depth = 0, inString = false, escaped = false, end = -1;
-      for (let i = 0; i < buffer.length; i++) {
+      if (!scan) scan = { pos: 0, depth: 0, inString: false, escaped: false };
+      let { depth, inString, escaped } = scan;
+      let end = -1;
+      for (let i = scan.pos; i < buffer.length; i++) {
         const ch = buffer[i];
         if (inString) {
           if (escaped) escaped = false;
@@ -328,9 +342,11 @@ function createVaultBackupParser() {
         else if (ch === "}") { depth--; if (depth === 0) { end = i; break; } }
       }
       if (end < 0) {
-        if (buffer.length > 360 * 1024 * 1024) throw new Error("Backup contains an oversized record.");
+        scan = { pos: buffer.length, depth, inString, escaped };
+        if (buffer.length > 512 * 1024 * 1024) throw new Error("Backup contains an oversized record.");
         break; // incomplete record: wait for more chunks
       }
+      scan = null;
       let record;
       try { record = JSON.parse(buffer.slice(0, end + 1)); }
       catch { throw new Error("Backup contains an incomplete or duplicate encrypted record."); }
@@ -377,9 +393,24 @@ async function readVaultBackup(file, onRecord) {
   return { header, count };
 }
 async function blobBase64(blob){const b=new Uint8Array(await blob.arrayBuffer());let out="";for(let i=0;i<b.length;i+=32768)out+=String.fromCharCode(...b.subarray(i,i+32768));return btoa(out);}
+function nativeQueue(run) {
+  window.__arjSaveQueue=(window.__arjSaveQueue||Promise.resolve()).then(run, run);
+  return window.__arjSaveQueue;
+}
 async function shareBlob(blob, filename) {
   const name=withCorrectExtension(filename, blob.type);
   if (window.ArjNative?.shareStart && window.ArjNative?.shareChunk && window.ArjNative?.shareFinish) {
+    return nativeQueue(() => shareBlobNative(blob, name));
+  }
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare?.({ files: [file] })) {
+    await navigator.share({ files: [file], title: "ARJO Gallery photo" });
+    return true;
+  }
+  await download(blob, filename);
+  return false;
+}
+async function shareBlobNative(blob, name) {
     // Stream in 512 KB chunks: a whole-blob base64 string for a large photo
     // spikes memory several times the file size (Qwen V6).
     if (!window.ArjNative.shareStart(name, blob.type||"application/octet-stream")) throw new Error("Sharing could not start on this device.");
@@ -390,16 +421,18 @@ async function shareBlob(blob, filename) {
       if (window.ArjNative.shareFinish()) return true;
       throw new Error("Sharing could not open on this device.");
     } catch (error) { window.ArjNative.shareAbort?.(); throw error; }
-  }
-  const file = new File([blob], name, { type: blob.type });
-  if (navigator.canShare?.({ files: [file] })) {
-    await navigator.share({ files: [file], title: "ARJO Gallery photo" });
-    return true;
-  }
-  await download(blob, filename);
-  return false;
 }
 
+async function shareFiles(files) {
+  if (window.ArjNative?.shareStart) {
+    // Native bridge shares one file per chooser; queue them sequentially
+    // and say so instead of silently saving copies.
+    for (const file of files) await shareBlob(file, file.name);
+    return "native-sequential";
+  }
+  if (navigator.canShare?.({ files })) { await navigator.share({ files, title: "ARJO Gallery photos" }); return "web"; }
+  return null;
+}
 function canvasToBlobChecked(canvas, type, quality) {
   return new Promise((resolve, reject) => {
     try {
@@ -451,6 +484,14 @@ async function decodeImageBlob(blob) {
  * export. JPEG/WebP output gets an explicit background so transparency does
  * not silently become black.
  */
+function isAnimatedImage(blob, buffer) {
+  if (blob?.type === "image/gif") return true;
+  if (buffer) { const b=new Uint8Array(buffer); const head=new TextDecoder("latin1").decode(b.slice(0, 65536));
+    if (head.startsWith("RIFF") && head.slice(8,12)==="WEBP") return head.slice(12,16)==="VP8X" && (b[20] & 0x02) !== 0;
+    if (b[0]===0x89 && b[1]===0x50) return head.includes("acTL");
+    if (blob?.type === "image/webp" || blob?.type === "image/png") return head.includes("ANIM") || head.includes("acTL"); }
+  return false;
+}
 async function reencodeImageBlob(blob, options = {}) {
   const maxDim = options.maxDim || MAX_EXPORT_DIMENSION;
   const quality = options.quality ?? 0.92;
@@ -492,7 +533,10 @@ async function nativeSave(blob, filename) {
 }
 /* Stream text parts (vault backup) to the native saver without retaining
    every part plus a finished Blob in memory (Qwen V6). */
-async function nativeSaveTextParts(parts, filename) {
+function nativeSaveTextParts(parts, filename) {
+  return nativeQueue(() => nativeSaveTextPartsInner(parts, filename));
+}
+async function nativeSaveTextPartsInner(parts, filename) {
   try {
     if(!window.ArjNative.saveStart(filename, "application/json")) return false;
     const encoder = new TextEncoder();
@@ -509,9 +553,7 @@ function download(blob, filename) {
   if (!blob) throw new Error("Nothing to download");
   if (window.ArjNative?.saveStart) {
     const run = () => nativeSave(blob,filename).then(ok=>{ toast(ok?"File saved on this device":"Could not save the file.", ok?"success":"error"); return ok; });
-    // A failed save must not poison the queue for every later save.
-    window.__arjSaveQueue=(window.__arjSaveQueue||Promise.resolve()).then(run, run);
-    return window.__arjSaveQueue;
+    return nativeQueue(run);
   }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -530,6 +572,7 @@ const VIEWS = ["library", "studio", "vault", "exif"];
 let currentView = "library";
 let lastFocusedElement = null;
 let openModalId = null;
+const modalStack = [];
 /* Modals with unsaved or secret state register a guard so Escape, browser
    back, and Android back run the same close path as their Back/Close
    buttons (confirm unsaved settings, settle album entry, clear PINs). */
@@ -590,7 +633,10 @@ function focusableElements(container) {
 function openModal(id, options = {}) {
   const modal = $(id);
   if (!modal || openModalId === id) return;
-  if (openModalId && openModalId !== id) closeModal(openModalId, { force: true });
+  if (openModalId && openModalId !== id) {
+    if (options.stack) modalStack.push(openModalId);
+    else { modalStack.length = 0; closeModal(openModalId, { force: true }); }
+  }
   lastFocusedElement = document.activeElement;
   openModalId = id;
   modal.hidden = false;
@@ -612,7 +658,7 @@ function closeModal(id, options = {}) {
   }
   if (options.force === true) { try { history.replaceState({ view: currentView }, "", "#" + currentView); } catch {} }
   modal.hidden = true;
-  if (openModalId === id) openModalId = null;
+  if (openModalId === id) openModalId = modalStack.pop() || null;
   if (id === "viewer-modal") clearViewerImage();
   // Focus return must land somewhere real: the opener may have been deleted
   // (viewer delete) or hidden (cross-tab lock) while the modal was open.
@@ -646,6 +692,15 @@ function handleBackNavigation() {
 }
 
 function bindNavigationEvents() {
+  document.querySelector(".brand")?.addEventListener("click", async (event) => {
+    event.preventDefault();
+    if (studioIsDirty() && !(await askConfirm("You have unsaved Studio edits. Go home and discard them?"))) return;
+    if (studioIsDirty()) clearStudioPhoto({ keepView: true });
+    switchView("library");
+  });
+  ["dragover", "drop"].forEach((name) => window.addEventListener(name, (event) => {
+    if (event.dataTransfer?.types?.includes("Files")) event.preventDefault();
+  }));
   document.querySelectorAll(".tab-btn").forEach((button, index, buttons) => {
   button.addEventListener("click", () => switchView(button.dataset.view));
   button.addEventListener("keydown", (event) => {
@@ -859,7 +914,7 @@ function exifSummary(tags) {
   if (tags.iso || tags.fnumber || tags.exposure || tags.focal) {
     const bits = [];
     if (tags.fnumber) bits.push("f/" + tags.fnumber.toFixed(1));
-    if (tags.exposure) bits.push("1/" + Math.round(1 / tags.exposure) + "s");
+    if (tags.exposure) bits.push(tags.exposure >= 1 ? `${Number(tags.exposure.toFixed(2))}s` : "1/" + Math.max(1, Math.round(1 / tags.exposure)) + "s");
     if (tags.iso) bits.push("ISO " + tags.iso);
     if (tags.focal) bits.push(Math.round(tags.focal) + "mm");
     rows.push({ label: "📷 Shot", value: bits.join(" · ") });
@@ -954,43 +1009,53 @@ function getGrainTile() {
   return t;
 }
 
-function transformedCanvas(maxDim, source) {
-  const img = source || studio.bitmap;
-  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-  const w = Math.max(1, Math.round(img.width * scale));
-  const h = Math.max(1, Math.round(img.height * scale));
-  const swap = studio.rotate === 90 || studio.rotate === 270;
-  const cw = swap ? h : w;
-  const ch = swap ? w : h;
-
-  const c = document.createElement("canvas");
-  c.width = cw;
-  c.height = ch;
-  const g = c.getContext("2d");
-  g.translate(cw / 2, ch / 2);
-  g.rotate(((studio.rotate + (studio.straighten || 0)) * Math.PI) / 180);
-  g.scale(studio.flipH ? -1 : 1, studio.flipV ? -1 : 1);
-  g.drawImage(img, -w / 2, -h / 2, w, h);
-  g.setTransform(1, 0, 0, 1, 0, 0);
-
+function straightenCoverScale(straightenDeg, w, h, cw, ch) {
+  const t = Math.abs((straightenDeg || 0) * Math.PI / 180);
+  if (!t) return 1;
+  const c = Math.cos(t), sn = Math.sin(t);
+  return Math.max(1, (cw * c + ch * sn) / w, (cw * sn + ch * c) / h);
+}
+function transformedDimensions(imgW, imgH, maxDim, options = {}) {
+  let effectiveMax = Math.max(imgW, imgH);
+  const swap0 = studio.rotate === 90 || studio.rotate === 270;
+  const fw = swap0 ? imgH : imgW, fh = swap0 ? imgW : imgH;
   if (studio.crop !== "free") {
     const [ar, br] = studio.crop.split(":").map(Number);
     const target = ar / br;
-    let cropW = cw;
-    let cropH = ch;
-    if (cw / ch > target) cropW = Math.round(ch * target);
-    else cropH = Math.round(cw / target);
-    const sx = Math.round((cw - cropW) * Math.min(100, Math.max(0, studio.cropX ?? 50)) / 100);
-    const sy = Math.round((ch - cropH) * Math.min(100, Math.max(0, studio.cropY ?? 50)) / 100);
-    const cc = document.createElement("canvas");
-    cc.width = cropW;
-    cc.height = cropH;
-    cc.getContext("2d").drawImage(c, sx, sy, cropW, cropH, 0, 0, cropW, cropH);
-    return cc;
+    effectiveMax = Math.max(fw / fh > target ? fh * target : fw, fw / fh > target ? fh : fw / target);
   }
+  const scale = options.allowUpscale ? maxDim / effectiveMax : Math.min(1, maxDim / effectiveMax);
+  const w = Math.max(1, Math.round(imgW * scale));
+  const h = Math.max(1, Math.round(imgH * scale));
+  const cw = swap0 ? h : w, ch = swap0 ? w : h;
+  let cropW = cw, cropH = ch, sx = 0, sy = 0;
+  if (studio.crop !== "free") {
+    const [ar, br] = studio.crop.split(":").map(Number);
+    const target = ar / br;
+    if (cw / ch > target) cropW = Math.round(ch * target); else cropH = Math.round(cw / target);
+    sx = Math.round((cw - cropW) * Math.min(100, Math.max(0, studio.cropX ?? 50)) / 100);
+    sy = Math.round((ch - cropH) * Math.min(100, Math.max(0, studio.cropY ?? 50)) / 100);
+  }
+  return { scale, w, h, cw, ch, cropW, cropH, sx, sy, capped: scale < 1 };
+}
+function transformedCanvas(maxDim, source, options = {}) {
+  const img = source || studio.bitmap;
+  const d = transformedDimensions(img.width, img.height, maxDim, options);
+  // Draw directly into the final cropped canvas: a panorama cropped 1:1
+  // never allocates the full uncropped raster (OOM/blank on phones), and
+  // preview upscaling stays bounded by the stage size.
+  const c = document.createElement("canvas");
+  c.width = d.cropW;
+  c.height = d.cropH;
+  const g = c.getContext("2d");
+  g.translate(-d.sx, -d.sy);
+  g.translate(d.cw / 2, d.ch / 2);
+  g.rotate(((studio.rotate + (studio.straighten || 0)) * Math.PI) / 180);
+  g.scale(studio.flipH ? -1 : 1, studio.flipV ? -1 : 1);
+  const cover = straightenCoverScale(studio.straighten || 0, d.w, d.h, d.cw, d.ch);
+  g.drawImage(img, -d.w * cover / 2, -d.h * cover / 2, d.w * cover, d.h * cover);
   return c;
 }
-
 function buildFilterString(forPreview) {
   const p = PRESETS.find((x) => x.id === studio.preset) || PRESETS[0];
   const a = studio.adj;
@@ -1005,7 +1070,6 @@ function buildFilterString(forPreview) {
 function applyOverlays(g, w, h, fx) {
   const a = studio.adj;
   const warm = (a.warmth || 0) + (fx.warm || 0);
-  const cool = (a.warmth || 0) < 0 ? -a.warmth : 0;
   const coolFx = fx.cool || 0;
 
   if (warm > 0) {
@@ -1072,6 +1136,7 @@ function renderTo(canvas, work, withFx, options = {}) {
   }
   if (studio.comparing && !options.ignoreCompare) {
     g.drawImage(work, 0, 0);
+    drawStudioFinish(g, work.width, work.height); // redactions must survive Compare (privacy)
     return;
   }
   g.save();
@@ -1101,8 +1166,9 @@ function redactionPointToDisplay(point, state, aspect) {
   const theta = ((state.rotate + state.straighten) * Math.PI) / 180;
   const px = (point.x - 0.5) * aspect * (state.flipH ? -1 : 1);
   const py = (point.y - 0.5) * (state.flipV ? -1 : 1);
-  const rx = px * Math.cos(theta) - py * Math.sin(theta);
-  const ry = px * Math.sin(theta) + py * Math.cos(theta);
+  const cover = straightenCoverScale(state.straighten, aspect, 1, cw, ch);
+  const rx = (px * Math.cos(theta) - py * Math.sin(theta)) * cover;
+  const ry = (px * Math.sin(theta) + py * Math.cos(theta)) * cover;
   let x = 0.5 + rx / cw, y = 0.5 + ry / ch;
   if (state.crop !== "free") {
     const [ar, br] = String(state.crop).split(":").map(Number);
@@ -1130,7 +1196,8 @@ function redactionPointToSource(point, state, aspect) {
     x = (x * cropW + sx) / cw;
     y = (y * cropH + sy) / ch;
   }
-  const rx = (x - 0.5) * cw, ry = (y - 0.5) * ch;
+  const cover = straightenCoverScale(state.straighten, aspect, 1, cw, ch);
+  const rx = (x - 0.5) * cw / cover, ry = (y - 0.5) * ch / cover;
   const theta = ((state.rotate + state.straighten) * Math.PI) / 180;
   const px = rx * Math.cos(theta) + ry * Math.sin(theta);
   const py = -rx * Math.sin(theta) + ry * Math.cos(theta);
@@ -1220,8 +1287,9 @@ function studioSnapshot() {
 function studioIsDirty() {
   return Boolean(studio.bitmap) && studioSnapshot() !== studio.savedSnapshot;
 }
-function markStudioSaved() {
-  studio.savedSnapshot = studioSnapshot();
+function markStudioSaved(snapshot, bitmap) {
+  if (bitmap && studio.bitmap !== bitmap) return; // photo replaced during export: do not corrupt new dirty state
+  studio.savedSnapshot = snapshot || studioSnapshot();
 }
 function applyStudioSnapshot(text) {
   const value = JSON.parse(text);
@@ -1231,9 +1299,9 @@ function applyStudioSnapshot(text) {
 function pushStudioHistory() {
   if (!studio.bitmap) return;
   const snap = studioSnapshot();
-  if (studio.history.at(-1) !== snap) studio.history.push(snap);
+  if (studio.history.at(-1) !== snap) { studio.history.push(snap); studio.future = []; }
   if (studio.history.length > 60) studio.history.shift();
-  studio.future = []; updateHistoryButtons();
+  updateHistoryButtons();
 }
 function updateHistoryButtons() {
   const undo = $("undo-btn"), redo = $("redo-btn");
@@ -1312,21 +1380,23 @@ function getPreviewWork() {
   const maxDim = previewMaxDimension();
   const key = [maxDim, studio.rotate, studio.straighten, studio.flipH, studio.flipV, studio.crop, studio.cropX, studio.cropY].join("|");
   if (!previewWorkCache || previewCacheKey !== key) {
-    previewWorkCache = transformedCanvas(maxDim, getPreviewSource(maxDim));
+    previewWorkCache = transformedCanvas(maxDim, getPreviewSource(maxDim), { allowUpscale: true });
     previewCacheKey = key;
   }
   return previewWorkCache;
 }
 
+function defaultExportQuality() { const q = Number(safeStorageGet("ag-quality") || $("export-quality")?.value || 92); return Math.min(100, Math.max(50, q || 92)) / 100; }
+function selectedExportMax() { return Math.min(MAX_EXPORT_DIMENSION, Number($("export-size")?.value) || MAX_EXPORT_DIMENSION); }
 function renderStudio() {
   if (!studio.bitmap) return;
   const work = getPreviewWork();
   const preset = PRESETS.find((x) => x.id === studio.preset) || PRESETS[0];
   renderTo($("edit-canvas"), work, preset.fx || {});
-  const exportDims = cappedDimensions(studio.bitmap.width, studio.bitmap.height);
+  const exportDims = transformedDimensions(studio.bitmap.width, studio.bitmap.height, selectedExportMax());
   $("img-dims").textContent = exportDims.capped
-    ? `${studio.bitmap.width} × ${studio.bitmap.height} px · export capped at ${exportDims.width} × ${exportDims.height} px`
-    : `${studio.bitmap.width} × ${studio.bitmap.height} px`;
+    ? `${studio.bitmap.width} × ${studio.bitmap.height} px · export capped at ${exportDims.cropW} × ${exportDims.cropH} px`
+    : `${studio.bitmap.width} × ${studio.bitmap.height} px · export ${exportDims.cropW} × ${exportDims.cropH} px`;
 }
 
 function scheduleStudioRender() {
@@ -1371,6 +1441,7 @@ function renderPresetThumbs() {
     g.drawImage(work, 0, 0);
     g.restore();
     applyOverlays(g, work.width, work.height, preset.fx || {});
+    if ((studio.redactions || []).length || String(studio.caption || "").trim()) drawStudioFinish(g, work.width, work.height); // caption + never show unredacted private areas
     const target = card.querySelector("canvas.preset-thumb");
     if (target) {
       if (target.width !== thumb.width || target.height !== thumb.height) {
@@ -1492,6 +1563,7 @@ async function loadStudioFile(file, options = {}) {
   setBusy(openButton, true, "Opening…");
   try {
     const bitmap = await decodeImageBlob(file);
+    if (options.fromVault && (options.lockEpoch !== (vault.lockEpoch || 0) || !vault.unlocked)) { bitmap.close?.(); toast("Vault locked, so the photo was not opened in Studio.", "error"); return; }
     studio.bitmap?.close?.();
     studio.bitmap = bitmap;
     studio.fromVault = options.fromVault === true;
@@ -1580,6 +1652,7 @@ function bindStudioEvents() {
       $("adj-" + def.id).value = def.def;
       $("adjv-" + def.id).textContent = def.def;
     });
+    pushStudioHistory();
     scheduleStudioRender();
     scheduleThumbRefresh();
     toast("Adjustments reset", "success");
@@ -1633,6 +1706,7 @@ function bindStudioEvents() {
     scheduleThumbRefresh();
   });
 
+  $("export-size").addEventListener("change", () => renderStudio());
   $("export-format").addEventListener("change", (event) => {
     $("quality-label").hidden = event.target.value === "png";
   });
@@ -1641,7 +1715,7 @@ function bindStudioEvents() {
   $("redo-btn").addEventListener("click", () => { const next = studio.future.pop(); if (!next) return; studio.history.push(next); applyStudioSnapshot(next); });
   const bindRange = (id, key, suffix = "") => { const el = $(id); el.addEventListener("input", () => { studio[key] = Number(el.value); $(id + "-val").textContent = el.value + suffix; invalidatePreviewCache(); scheduleStudioRender(); }); el.addEventListener("change", pushStudioHistory); };
   bindRange("straighten", "straighten", "°"); bindRange("crop-x", "cropX"); bindRange("crop-y", "cropY");
-  $("caption-text").addEventListener("input", (event) => { studio.caption = event.target.value; scheduleStudioRender(); });
+  $("caption-text").addEventListener("input", (event) => { studio.caption = event.target.value; scheduleStudioRender(); scheduleThumbRefresh(); });
   $("caption-text").addEventListener("change", pushStudioHistory);
   $("caption-position").addEventListener("change", (event) => { studio.captionPosition = event.target.value; pushStudioHistory(); scheduleStudioRender(); });
   $("caption-size").addEventListener("input", (event) => { studio.captionSize = Number(event.target.value); scheduleStudioRender(); });
@@ -1651,9 +1725,20 @@ function bindStudioEvents() {
   let redactStart = null;
   const canvas = $("edit-canvas");
   canvas.addEventListener("pointerdown", (event) => { if (!studio.redacting) return; const r = canvas.getBoundingClientRect(); redactStart = { x: (event.clientX - r.left) / r.width, y: (event.clientY - r.top) / r.height }; canvas.setPointerCapture?.(event.pointerId); });
+  canvas.addEventListener("pointercancel", () => { redactStart = null; });
+  canvas.tabIndex = 0;
+  canvas.setAttribute("aria-label", "Photo canvas. With Blur area on, use arrow keys to move the blur box, plus and minus to resize, and Enter to apply it.");
+  let redactKey = { x: 0.5, y: 0.5, w: 0.3, h: 0.2 };
+  canvas.addEventListener("keydown", (event) => {
+    if (!studio.redacting) return;
+    const step = event.shiftKey ? 0.1 : 0.03;
+    if (event.key.startsWith("Arrow")) { event.preventDefault(); redactKey.x = Math.min(1, Math.max(0, redactKey.x + (event.key === "ArrowRight" ? step : event.key === "ArrowLeft" ? -step : 0))); redactKey.y = Math.min(1, Math.max(0, redactKey.y + (event.key === "ArrowDown" ? step : event.key === "ArrowUp" ? -step : 0))); toast(`Blur box at ${Math.round(redactKey.x*100)}%, ${Math.round(redactKey.y*100)}%. Press Enter to apply.`); }
+    else if (event.key === "+" || event.key === "=" || event.key === "-") { event.preventDefault(); const d = event.key === "-" ? -0.05 : 0.05; redactKey.w = Math.min(0.9, Math.max(0.05, redactKey.w + d)); redactKey.h = Math.min(0.9, Math.max(0.05, redactKey.h + d)); }
+    else if (event.key === "Enter") { event.preventDefault(); const box = { x: Math.max(0, redactKey.x - redactKey.w/2), y: Math.max(0, redactKey.y - redactKey.h/2), w: redactKey.w, h: redactKey.h }; const aspect = studio.bitmap ? studio.bitmap.width / studio.bitmap.height : 0; studio.redactions.push(aspect ? redactionSourceBox(box, redactionTransformState(), aspect) : box); pushStudioHistory(); scheduleStudioRender(); toast("Blur area added."); }
+  });
   canvas.addEventListener("pointerup", (event) => { if (!studio.redacting || !redactStart) return; const r = canvas.getBoundingClientRect(); const end = { x: (event.clientX - r.left) / r.width, y: (event.clientY - r.top) / r.height }; const box = { x: Math.min(redactStart.x, end.x), y: Math.min(redactStart.y, end.y), w: Math.abs(end.x - redactStart.x), h: Math.abs(end.y - redactStart.y) }; redactStart = null; if (box.w > 0.015 && box.h > 0.015) { const aspect = studio.bitmap ? studio.bitmap.width / studio.bitmap.height : 0; studio.redactions.push(aspect ? redactionSourceBox(box, redactionTransformState(), aspect) : box); pushStudioHistory(); scheduleStudioRender(); } });
-  $("save-library-btn").addEventListener("click", async (event) => { const button = event.currentTarget; setBusy(button, true, "Saving…"); try { const { blob, name } = await buildExportBlob(); await libraryAddBlob(blob, name.replace(/\.[^.]+$/, "")); markStudioSaved(); toast("Saved to Library", "success"); } catch (error) { toast(error.message || "Could not save to Library.", "error"); } finally { setBusy(button, false); } });
-  $("share-photo-btn").addEventListener("click", async (event) => { const button = event.currentTarget; setBusy(button, true, "Preparing…"); try { const { blob, name } = await buildExportBlob(); const shared = await shareBlob(blob, name); markStudioSaved(); toast(shared ? "Share sheet opened." : "Sharing is unavailable here, so a clean copy was downloaded.", "success"); } catch (error) { if (error.name !== "AbortError") toast(error.message || "Could not share this photo.", "error"); } finally { setBusy(button, false); } });
+  $("save-library-btn").addEventListener("click", async (event) => { if (studioOpBusy) return; studioOpBusy = true; const button = event.currentTarget; setBusy(button, true, "Saving…"); try { const { blob, name, snapshot, bitmap } = await buildExportBlob(); await libraryAddBlob(blob, name.replace(/\.[^.]+$/, "")); markStudioSaved(snapshot, bitmap); toast("Saved to Library", "success"); } catch (error) { toast(error.message || "Could not save to Library.", "error"); } finally { studioOpBusy = false; setBusy(button, false); } });
+  $("share-photo-btn").addEventListener("click", async (event) => { if (studioOpBusy) return; studioOpBusy = true; const button = event.currentTarget; setBusy(button, true, "Preparing…"); try { const { blob, name, snapshot, bitmap } = await buildExportBlob(); const shared = await shareBlob(blob, name); /* share chooser opening is not a save: edits stay dirty */ toast(shared ? "Share sheet opened." : "Sharing is unavailable here, so a clean copy was downloaded.", "success"); } catch (error) { if (error.name !== "AbortError") toast(error.message || "Could not share this photo.", "error"); } finally { studioOpBusy = false; setBusy(button, false); } });
 
   $("save-vault-btn").addEventListener("click", async (event) => {
     if (!vault.unlocked || !vault.key) {
@@ -1664,9 +1749,9 @@ function bindStudioEvents() {
     const button = event.currentTarget;
     setBusy(button, true, "Encrypting…");
     try {
-      const { blob, name } = await buildExportBlob();
+      const { blob, name, snapshot, bitmap } = await buildExportBlob();
       await vaultAddBlob(blob, name.replace(/\.[^.]+$/, ""));
-      markStudioSaved();
+      markStudioSaved(snapshot, bitmap);
       toast("Encrypted copy saved into the Vault 🔐", "success");
     } catch (error) {
       console.error(error);
@@ -1679,8 +1764,10 @@ function bindStudioEvents() {
 
 async function buildExportBlob() {
   if (!studio.bitmap) throw new Error("Open a photo first.");
-  const maxSize = Math.min(MAX_EXPORT_DIMENSION, Number($("export-size")?.value) || MAX_EXPORT_DIMENSION);
-  const dims = cappedDimensions(studio.bitmap.width, studio.bitmap.height, maxSize);
+  const buildSnapshot = studioSnapshot(); // edits during export stay dirty
+  const buildBitmap = studio.bitmap;
+  const maxSize = selectedExportMax();
+  const dims = transformedDimensions(studio.bitmap.width, studio.bitmap.height, maxSize);
   const work = transformedCanvas(maxSize);
   const out = document.createElement("canvas");
   const format = $("export-format").value;
@@ -1696,6 +1783,8 @@ async function buildExportBlob() {
   const rawName = ($("export-name").value || "arjogallery-photo").trim() || "arjogallery-photo";
   return {
     blob,
+    bitmap: buildBitmap,
+    snapshot: buildSnapshot,
     name: withCorrectExtension(rawName, blob.type || requestedType),
     width: out.width,
     height: out.height,
@@ -1703,24 +1792,27 @@ async function buildExportBlob() {
   };
 }
 
+let studioOpBusy = false;
 async function exportPhoto(event) {
-  if (!studio.bitmap) return;
+  if (!studio.bitmap || studioOpBusy) return;
+  studioOpBusy = true;
   const button = event?.currentTarget || $("export-btn");
-  const dims = cappedDimensions(studio.bitmap.width, studio.bitmap.height);
+  const dims = transformedDimensions(studio.bitmap.width, studio.bitmap.height, selectedExportMax());
   if (dims.capped) {
-    toast(`Large photo: export will be capped at ${dims.width} × ${dims.height} px for device safety.`);
+    toast(`Large photo: export will be capped at ${dims.cropW} × ${dims.cropH} px for device safety.`);
   }
   setBusy(button, true, "Exporting…");
   try {
-    const { blob, name } = await buildExportBlob();
+    const { blob, name, snapshot, bitmap } = await buildExportBlob();
     const saved = await download(blob, name);
     if (!saved) throw new Error("Export could not be saved on this device.");
-    markStudioSaved();
+    markStudioSaved(snapshot, bitmap);
     toast(`Exported ${formatBytes(blob.size)} — metadata stripped ✅`, "success");
   } catch (error) {
     console.error(error);
     toast(error.message || "Export failed. Try PNG or a smaller photo.", "error");
   } finally {
+    studioOpBusy = false;
     setBusy(button, false);
   }
 }
@@ -1752,6 +1844,7 @@ async function ensureLibraryIndex() {
   const indexed = new Set(indexIds);
   const thumbed = new Set(thumbIds);
   const photoIdSet = new Set(photoIds);
+  let corrupt = 0;
   for (const id of photoIds) {
     if (indexed.has(id) && thumbed.has(id)) continue;
     const record = await idbGet("library", id); // one original at a time
@@ -1759,6 +1852,7 @@ async function ensureLibraryIndex() {
       // Corrupt full record: drop only its index/thumbnail so one bad
       // record cannot break or haunt the grid. The record itself is left
       // untouched for possible recovery.
+      corrupt++;
       await idbWriteStores([
         { store: "libraryIndex", delete: id },
         { store: "libraryThumbs", delete: id },
@@ -1771,6 +1865,7 @@ async function ensureLibraryIndex() {
     // Conditional: a photo deleted in another tab during backfill stays deleted.
     await idbWriteStoresIfPresent("library", id, writes);
   }
+  if (corrupt) toast(`${corrupt} damaged Library photo record(s) could not be shown and were left untouched in storage.`, "error");
   const stale = [...new Set([...indexIds, ...thumbIds])].filter((id) => !photoIdSet.has(id));
   if (stale.length) {
     await idbWriteStores(stale.flatMap((id) => [
@@ -1821,7 +1916,6 @@ function markCellEnter(button, index, id, seen) {
   button.classList.add("cell-enter");
   button.style.setProperty("--enter-delay", `${Math.min(index, 12) * 24}ms`);
 }
-function libraryRevokeUrls() { library.thumbUrls.forEach((url) => URL.revokeObjectURL(url)); library.thumbUrls.clear(); }
 async function libraryAddBlob(blob, name, meta = {}) {
   if (!(blob instanceof Blob) || !blob.type.startsWith("image/")) throw new Error("Only image files can be added to the Library.");
   const bitmap = await decodeImageBlob(blob);
@@ -1838,11 +1932,22 @@ async function libraryAddBlob(blob, name, meta = {}) {
   broadcastSync("library-changed", { id: record.id });
   return libraryIndexEntry(record);
 }
+let libraryImportBusy = false;
 async function libraryImportFiles(files) {
+  if (libraryImportBusy) { toast("An import is already running. Wait for it to finish.", "error"); return; }
+  libraryImportBusy = true;
+  try { return await libraryImportFilesInner(files); } finally { libraryImportBusy = false; }
+}
+function isImageFile(file) {
+  return file.type.startsWith("image/") || /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(file.name || "");
+}
+async function libraryImportFilesInner(files) {
   const all = [...files];
-  const imageFiles = all.filter((file) => file.type.startsWith("image/"));
+  const imageFiles = all.filter(isImageFile);
   const images = imageFiles.slice(0, MAX_LIBRARY_IMPORT);
-  const skipped = all.length - images.length; // non-images + over the cap
+  const nonImages = all.length - imageFiles.length;
+  const overCap = imageFiles.length - images.length;
+  const skipped = nonImages + overCap;
   if (!images.length) { toast("Choose image files to import.", "error"); return; }
   let ok = 0;
   const failures = [];
@@ -1851,7 +1956,7 @@ async function libraryImportFiles(files) {
     catch (error) { console.error(error); failures.push({ name: file.name, error }); }
   }
   await renderLibrary({ reload: true });
-  const skippedNote = skipped ? ` ${skipped} file(s) skipped${imageFiles.length > MAX_LIBRARY_IMPORT ? ` (import limit ${MAX_LIBRARY_IMPORT} per batch)` : " (not images)"}.` : "";
+  const skippedNote = skipped ? ` ${skipped} file(s) skipped${nonImages ? ` (${nonImages} not images)` : ""}${overCap ? ` (${overCap} over the ${MAX_LIBRARY_IMPORT}-per-batch import limit)` : ""}.` : "";
   if (failures.length) {
     toast(`${ok} added, ${failures.length} failed (first: “${failures[0].name}”). ${storageErrorMessage(failures[0].error, "The format may be unsupported.")}${skippedNote}`, "error");
   } else if (ok) toast(`${ok} photo${ok === 1 ? "" : "s"} added to Library.${skippedNote}`, skipped ? "error" : "success");
@@ -1874,6 +1979,8 @@ async function renderLibrary(options = {}) {
     if (gen !== library.renderGen) return; // a newer render superseded this one
     // One corrupt index record must not break the library: coerce every
     // field the grid/search/sort touches to a safe type.
+    const corruptCount = rawRecords.filter((photo) => !photo || typeof photo.id !== "string" || !photo.id).length;
+    if (corruptCount) toast(`${corruptCount} damaged Library record(s) could not be shown and were left untouched in storage.`, "error");
     library.photos = rawRecords
       .filter((photo) => photo && typeof photo.id === "string" && photo.id)
       .map((photo) => ({
@@ -1963,11 +2070,14 @@ async function updateLibraryPhotos(ids, updater) {
       try {
         const record = await idbGet("library", id);
         if (!record?.blob) { failures.push(id); continue; }
-        const updated = { ...record, ...updater(record), modified: Date.now() };
-        const written = await idbWriteStoresIfPresent("library", id, [
-          { store: "library", value: updated },
-          { store: "libraryIndex", value: libraryIndexEntry(updated) },
-        ]);
+        const written = await idbWriteStoresIfPresent("library", id, [], (fresh) => {
+          if (!fresh?.blob) return null;
+          const updated = { ...fresh, ...updater(fresh), modified: Date.now() };
+          return [
+            { store: "library", value: updated },
+            { store: "libraryIndex", value: libraryIndexEntry(updated) },
+          ];
+        });
         if (written) done++; else failures.push(id);
       } catch (error) { console.error(error); failures.push(id); }
     }
@@ -1983,7 +2093,13 @@ async function libraryRecord(id) {
   if (!record?.blob) throw new Error("Library photo was not found.");
   return record;
 }
+let libraryBatchBusy = false;
 async function libraryBatch(action) {
+  if (libraryBatchBusy) return;
+  libraryBatchBusy = true;
+  try { return await libraryBatchInner(action); } finally { libraryBatchBusy = false; }
+}
+async function libraryBatchInner(action) {
   const ids = [...library.selected];
   if (!ids.length) { toast("Select at least one photo.", "error"); return; }
   const entries = library.photos.filter((photo) => ids.includes(photo.id));
@@ -2004,9 +2120,26 @@ async function libraryBatch(action) {
   }
   else if (action === "album") {
     const album = await askTextEntry("Album name", "Add selected photos to album");
+    if (album?.trim() && album.trim().length > 60) toast("Album names are limited to 60 characters, so nothing was changed.", "error");
+    else if (album?.trim()) {
+      let capped = 0;
+      const { done, failed } = await updateLibraryPhotos(ids, (r) => { const target = album.trim().normalize("NFKC").toLocaleLowerCase("en-US"); const already = (r.albums || []).some((a) => String(a).normalize("NFKC").trim().toLocaleLowerCase("en-US") === target); const albums = cleanStringList([...(r.albums || []), album.trim()]); if (!already && !albums.some((a) => a.toLocaleLowerCase("en-US") === target)) capped++; return { albums }; });
+      if (capped) toast(`${Math.max(0, done - capped)} added to album; ${capped} already have 30 albums, so this album was not added to them${failed ? `; ${failed} failed` : ""}.`, "error");
+      else report(done, failed, "added to album");
+    }
+  }
+  else if (action === "tag") {
+    const tag = await askTextEntry("Tag name", "Add tag to selected photos");
+    if (tag?.trim()) {
+      const { done, failed } = await updateLibraryPhotos(ids, (r) => ({ tags: cleanStringList([...(r.tags || []), tag.trim()]) }));
+      report(done, failed, "tagged");
+    }
+  }
+  else if (action === "album-remove") {
+    const album = await askTextEntry("Album name", "Remove selected photos from album");
     if (album?.trim()) {
-      const { done, failed } = await updateLibraryPhotos(ids, (r) => ({ albums: cleanStringList([...(r.albums || []), album.trim()]) }));
-      report(done, failed, "added to album");
+      const { done, failed } = await updateLibraryPhotos(ids, (r) => ({ albums: (r.albums || []).filter((a) => a.toLocaleLowerCase("en-US") !== album.trim().toLocaleLowerCase("en-US")) }));
+      report(done, failed, "removed from album");
     }
   }
   else if (action === "delete") {
@@ -2035,15 +2168,22 @@ async function libraryBatch(action) {
     for (const entry of entries) {
       try {
         const record = await libraryRecord(entry.id);
-        const cleaned = await reencodeImageBlob(record.blob, { preferredType: record.type === "image/png" ? "image/png" : "image/jpeg", quality: 0.92, background: "#ffffff" });
+        const cleaned = await reencodeImageBlob(record.blob, { preferredType: record.type === "image/png" ? "image/png" : "image/jpeg", quality: defaultExportQuality(), background: "#ffffff" });
         files.push(new File([cleaned.blob], withCorrectExtension(record.name + "-clean", cleaned.blob.type), { type: cleaned.blob.type }));
       } catch (error) { console.error(error); failed++; }
     }
     if (!files.length) throw new Error("No clean copies could be prepared.");
-    if (action === "share" && window.ArjNative?.shareStart && files.length === 1) await shareBlob(files[0], files[0].name);
-    else if (action === "share" && navigator.canShare?.({ files })) await navigator.share({ files, title: "ARJO Gallery photos" });
-    else for (const file of files) await download(file, file.name);
-    toast(`${files.length} metadata-clean cop${files.length === 1 ? "y" : "ies"} prepared${failed ? `, ${failed} failed` : ""}`, failed ? "error" : "success");
+    if (action === "share" && await shareFiles(files)) {
+      toast(files.length > 1 && window.ArjNative?.shareStart ? `${files.length} clean copies shared one by one${failed ? `, ${failed} failed` : ""}` : `${files.length} metadata-clean cop${files.length === 1 ? "y" : "ies"} prepared${failed ? `, ${failed} failed` : ""}`, failed ? "error" : "success");
+      return;
+    }
+    else {
+      let savedCount = 0;
+      for (const file of files) { if (await download(file, file.name)) savedCount++; else failed++; }
+      if (!savedCount) throw new Error("Export could not be saved on this device.");
+      toast(`${savedCount} metadata-clean cop${savedCount === 1 ? "y" : "ies"} saved${failed ? `, ${failed} failed` : ""}`, failed ? "error" : "success");
+      return;
+    }
   } else if (action === "vault") {
     if (!vault.unlocked || !vault.key) { toast("Unlock the Vault first.", "error"); switchView("vault"); return; }
     let done = 0, failed = 0;
@@ -2060,16 +2200,22 @@ async function libraryBatch(action) {
   }
 }
 let textEntryResolve = null;
-function askTextEntry(label, title) {
+function askTextEntry(label, title, options = {}) {
+  if (textEntryResolve) return Promise.resolve(null); // never orphan a pending prompt
   return new Promise((resolve) => {
     textEntryResolve = resolve;
     $("text-entry-title").textContent = title || label;
     $("text-entry-label").textContent = label;
-    $("text-entry-input").value = "";
-    openModal("text-entry-modal");
+    const input = $("text-entry-input");
+    input.value = options.initial || "";
+    input.type = options.password ? "password" : "text";
+    input.inputMode = options.password ? "numeric" : "";
+    input.maxLength = options.password ? 12 : 60;
+    openModal("text-entry-modal", { stack: Boolean(openModalId) });
   });
 }
 function settleTextEntry(value) {
+  $("text-entry-input").value = "";
   const resolve = textEntryResolve;
   textEntryResolve = null;
   closeModal("text-entry-modal", { force: true });
@@ -2109,7 +2255,19 @@ function bindLibraryEvents() {
     $("library-selection-bar").hidden = !library.selecting;
     $("library-selected-count").textContent = `${library.selected.size} selected`;
   });
-  $("library-new-album-btn").addEventListener("click", async () => { if (!library.selected.size) { toast("Select photos, then choose Album to add them.", "error"); return; } const album = await askTextEntry("New album name", "Create album for selected photos"); if (!album?.trim()) return; await updateLibraryPhotos([...library.selected], (r) => ({ albums: cleanStringList([...(r.albums || []), album.trim()]) })); });
+  $("library-new-album-btn").addEventListener("click", async () => {
+    if (!library.selected.size) { toast("Select photos, then choose Album to add them.", "error"); return; }
+    const album = await askTextEntry("New album name", "Create album for selected photos");
+    if (!album?.trim()) return;
+    if (album.trim().length > 60) { toast("Album names are limited to 60 characters, so nothing was changed.", "error"); return; }
+    try {
+      let capped = 0;
+      const { done, failed } = await updateLibraryPhotos([...library.selected], (r) => { const target = album.trim().normalize("NFKC").toLocaleLowerCase("en-US"); const already = (r.albums || []).some((a) => String(a).normalize("NFKC").trim().toLocaleLowerCase("en-US") === target); const albums = cleanStringList([...(r.albums || []), album.trim()]); if (!already && !albums.some((a) => a.toLocaleLowerCase("en-US") === target)) capped++; return { albums }; });
+      if (capped) toast(`${Math.max(0, done - capped)} added to album “${album.trim()}”; ${capped} already have 30 albums${failed ? `; ${failed} failed` : ""}.`, "error");
+      else if (failed) toast(`${done} added to album “${album.trim()}”, ${failed} failed.`, "error");
+      else toast(`Added to album “${album.trim()}”`, "success");
+    } catch (error) { toast(storageErrorMessage(error, "Could not add photos to that album. They were not changed."), "error"); }
+  });
   document.querySelectorAll("[data-library-batch]").forEach((button) => button.addEventListener("click", () => libraryBatch(button.dataset.libraryBatch).catch((error) => { if (error.name !== "AbortError") toast(error.message || "Batch action failed.", "error"); })));
   const zone = $("library-dropzone");
   ["dragenter", "dragover"].forEach((name) => zone.addEventListener(name, (event) => { event.preventDefault(); zone.classList.add("dragging"); }));
@@ -2209,7 +2367,7 @@ async function idbWriteStores(writes) {
 /* Conditional multi-store write: the writes land only if `key` still exists
    in `store` at transaction time. A record deleted in another tab while
    this tab was encrypting/reading is never resurrected by a stale write. */
-async function idbWriteStoresIfPresent(store, key, writes) {
+async function idbWriteStoresIfPresent(store, key, writes, transform) {
   const db = await openDB();
   const stores = [...new Set([store, ...writes.map((write) => write.store)])];
   return new Promise((resolve, reject) => {
@@ -2219,7 +2377,11 @@ async function idbWriteStoresIfPresent(store, key, writes) {
     check.onsuccess = () => {
       present = check.result !== undefined;
       if (!present) return;
-      for (const write of writes) {
+      // Optional transform re-reads the fresh record inside this transaction
+      // so a concurrent tab's change is merged, never silently reverted.
+      const finalWrites = transform ? transform(check.result) : writes;
+      if (!finalWrites) { present = false; return; }
+      for (const write of finalWrites) {
         const objectStore = tx.objectStore(write.store);
         if (write.delete !== undefined) objectStore.delete(write.delete);
         else objectStore.put(write.value);
@@ -2268,7 +2430,7 @@ async function putVaultRecord(record, options = {}) {
     return true;
   }
   return withVaultDataLock("shared", async () => {
-    await assertVaultEpoch();
+    await assertVaultEpoch(options.epoch);
     if (options.ifPresent) {
       const written = await idbWriteStoresIfPresent("photos", record.id, writes);
       if (written) broadcastSync("vault-changed", { id: record.id });
@@ -2438,11 +2600,25 @@ async function recoverVaultJournal(options = {}) {
    plaintext/ciphertext for only one record is held at a time. If producing
    a record fails, staging is rolled back and the live vault is untouched. */
 async function replaceVaultJournaled(kind, ids, pinRecord, produce, options = {}) {
-  if (vault.operation) throw new Error("Another Vault operation is already running. Wait for it to finish.");
-  vault.operation = kind;
+  if (vault.operation && vault.operation !== options.operationToken) throw new Error("Another Vault operation is already running. Wait for it to finish.");
+  const operationToken = options.operationToken || kind;
+  vault.operation = operationToken;
   try {
     const run = async () => {
-    await recoverVaultJournal({ locksHeld: true });
+    try { await recoverVaultJournal({ locksHeld: true }); }
+    catch (error) {
+      // A verified restore may supersede a damaged journal (the recovery
+      // error itself suggests restoring); quarantine it instead of dead-ending.
+      if (kind !== "restore") throw error; // verified backup supersedes any journal failure (missing staged, damaged, invalid)
+      const damaged = await idbGet("kv", VAULT_JOURNAL_KEY).catch(() => null);
+      if (damaged) {
+        const prior = (await idbGetAllKeys("kv").catch(() => [])).filter((k) => String(k).startsWith(VAULT_JOURNAL_KEY + "-damaged-")).sort();
+        for (const stale of prior.slice(0, Math.max(0, prior.length - 2))) await idbDelete("kv", stale).catch(() => {});
+        await idbPut("kv", { ...damaged, k: VAULT_JOURNAL_KEY + "-damaged-" + Date.now() }).catch(() => {});
+      }
+      await idbDelete("kv", VAULT_JOURNAL_KEY).catch(() => {});
+      await clearVaultStaging().catch(() => {});
+    }
     await clearVaultStaging();
     await idbPut("kv", { k: VAULT_JOURNAL_KEY, version: 2, kind, state: "staging", ids, pin: pinRecord, startedAt: Date.now() });
     try {
@@ -2466,7 +2642,7 @@ async function replaceVaultJournaled(kind, ids, pinRecord, produce, options = {}
     if (options.locksHeld) return await run();
     return await withVaultAdminLock(() => withVaultDataLock("exclusive", run));
   } finally {
-    vault.operation = null;
+    if (vault.operation === operationToken) vault.operation = null;
   }
 }
 function assertVaultIdle() {
@@ -2490,7 +2666,7 @@ async function migrateVaultMetadata(key) {
       || record.photo?.size !== undefined || record.thumb?.type !== undefined;
     if (!leaks) continue;
     let meta = {};
-    try { meta = JSON.parse(await decryptText(key, record.meta, `meta:${id}`)); } catch { failed++; continue; }
+    if (record.meta) { try { meta = JSON.parse(await decryptText(key, record.meta, `meta:${id}`)); } catch { failed++; continue; } }
     const cleanMeta = {
       ...normalizePhotoMeta(meta),
       added: Number(meta.added) || record.added || 0,
@@ -2669,8 +2845,14 @@ const vault = {
 // URLs are dropped per record and all of them on lock.
 function invalidateVaultCache(id) {
   vault.indexLoaded = false;
+  if (!id) {
+    vault.thumbUrls.forEach((url) => { URL.revokeObjectURL(url); vault.objectUrls.delete(url); });
+    vault.thumbUrls.clear();
+  }
   if (id && vault.thumbUrls.has(id)) {
-    URL.revokeObjectURL(vault.thumbUrls.get(id));
+    const url = vault.thumbUrls.get(id);
+    URL.revokeObjectURL(url);
+    vault.objectUrls.delete(url);
     vault.thumbUrls.delete(id);
   }
 }
@@ -2753,18 +2935,14 @@ async function migratePlaintextVaultRecords(key, deps = {}) {
   try {
     // Stream by key so a large legacy vault never loads every photo at once.
     // Injected deps (tests) may still supply an in-memory record list.
-    let records;
-    if (getAll) {
-      records = await getAll("photos");
-    } else {
-      records = [];
-      for (const id of await idbGetAllKeys("photos")) {
-        const record = await idbGet("photos", id);
-        if (record && !(record.encrypted && record.version === 2)) records.push(record);
-        else if (record) records.push({ id: record.id, encrypted: true, version: 2 });
-      }
-    }
-    for (const record of records) {
+    // Per-key streaming (B3): never hold every legacy blob in RAM at once.
+    // Injected deps (tests) may supply an in-memory list; production reads
+    // one record, encrypts it, writes it, then releases it before the next.
+    const recordSource = getAll ? await getAll("photos") : null;
+    const ids = recordSource ? recordSource.map((r) => r.id) : await idbGetAllKeys("photos");
+    for (const id of ids) {
+      const record = recordSource ? recordSource.find((r) => r.id === id) : await idbGet("photos", id);
+      if (!record) continue;
       if (record.encrypted && record.version === 2) continue;
       try {
         const encrypted = await encryptedRecordFromPlaintext(record, key);
@@ -2919,9 +3097,12 @@ function bindVaultEvents() {
     if (event.key === "Enter") $("pin-create-btn").click();
   });
 
-  $("vault-add-btn").addEventListener("click", () => $("vault-file").click());
-  $("vault-empty-add").addEventListener("click", () => $("vault-file").click());
+  const openVaultPicker = () => { window.__arjChooserPendingUntil = Date.now() + 5 * 60 * 1000; $("vault-file").click(); };
+  $("vault-add-btn").addEventListener("click", openVaultPicker);
+  $("vault-empty-add").addEventListener("click", openVaultPicker);
+  window.addEventListener("focus", () => { window.__arjChooserPendingUntil = 0; });
   $("vault-file").addEventListener("change", async (event) => {
+    window.__arjChooserPendingUntil = 0;
     const files = [...event.target.files].filter((file) => file.type.startsWith("image/"));
     event.target.value = "";
     if (!files.length) return;
@@ -2957,7 +3138,9 @@ function bindVaultEvents() {
   $("viewer-share-btn").addEventListener("click", (event) => exportViewerPhoto(event, true));
   $("viewer-delete-btn").addEventListener("click", deleteViewerPhoto);
   $("viewer-favorite-btn").addEventListener("click", toggleViewerFavorite);
-  $("viewer-original-btn").addEventListener("click", async () => { if (!viewer.photo || !(await askConfirm("Export the original file? It may contain GPS and device metadata.")) ) return; const saved = await download(await viewerBlob(viewer.photo), viewer.photo.name); if (!saved) toast("Original could not be saved on this device.", "error"); });
+  $("viewer-tags-btn")?.addEventListener("click", () => editViewerMetaList("tags"));
+  $("viewer-albums-btn")?.addEventListener("click", () => editViewerMetaList("albums"));
+  $("viewer-original-btn").addEventListener("click", async () => { if (!viewer.photo) return; const photo = viewer.photo, source = viewer.source, epoch = vault.lockEpoch || 0; if (!(await askConfirm("Export the original file? It may contain GPS and device metadata.")) ) return; if (source === "vault" && (epoch !== (vault.lockEpoch || 0) || !vault.unlocked)) { toast("Vault locked, so the original was not exported.", "error"); return; } const saved = await download(await viewerBlob(photo, source), photo.name); if (!saved) toast("Original could not be saved on this device.", "error"); });
   $("viewer-zoom-btn").addEventListener("click", (event) => { const img = $("viewer-img"); const zoomed = img.classList.toggle("zoomed"); event.currentTarget.setAttribute("aria-pressed", String(zoomed)); });
   $("viewer-img").addEventListener("click", () => $("viewer-zoom-btn").click());
   $("vault-change-pin-btn").addEventListener("click", openPinChangeModal);
@@ -2971,13 +3154,14 @@ function bindVaultEvents() {
   ["pin-change-back", "pin-change-close", "pin-change-cancel"].forEach((id) => $(id).addEventListener("click", () => closePinChange()));
   $("viewer-prev-btn").addEventListener("click", () => { const i = viewer.list.findIndex((item) => item.id === viewer.photo?.id); if (i > 0) openPhotoViewer(viewer.source, viewer.list[i - 1], viewer.list); });
   $("viewer-next-btn").addEventListener("click", () => { const i = viewer.list.findIndex((item) => item.id === viewer.photo?.id); if (i >= 0 && i < viewer.list.length - 1) openPhotoViewer(viewer.source, viewer.list[i + 1], viewer.list); });
-  $("viewer-edit-btn").addEventListener("click", async () => { if (!viewer.photo) return; const photo = viewer.photo; const blob = await viewerBlob(photo); const fromVault = viewer.source === "vault"; closeModal("viewer-modal", { force: true }); switchView("studio"); await loadStudioFile(new File([blob], photo.name + extensionForType(blob.type), { type: blob.type }), { fromVault, vaultId: fromVault ? photo.id : null, libraryId: fromVault ? null : photo.id }); });
+  $("viewer-edit-btn").addEventListener("click", async () => { if (!viewer.photo) return; const photo = viewer.photo; const fromVault = viewer.source === "vault"; const epoch = vault.lockEpoch || 0; const blob = await viewerBlob(photo, viewer.source); if (fromVault && (epoch !== (vault.lockEpoch || 0) || !vault.unlocked)) { toast("Vault locked, so the photo was not opened in Studio.", "error"); return; } closeModal("viewer-modal", { force: true }); switchView("studio"); await loadStudioFile(new File([blob], photo.name + extensionForType(blob.type), { type: blob.type }), { fromVault, vaultId: fromVault ? photo.id : null, libraryId: fromVault ? null : photo.id, lockEpoch: epoch }); });
   let vaultSearchTimer = null;
   $("vault-search").addEventListener("input", () => { clearTimeout(vaultSearchTimer); vaultSearchTimer = setTimeout(() => { vault.shown = PAGE_SIZE; renderVaultGrid(); }, 160); });
   ["vault-filter", "vault-album-filter", "vault-sort"].forEach((id) => $(id).addEventListener("change", () => { vault.shown = PAGE_SIZE; renderVaultGrid(); }));
   $("vault-more-btn").addEventListener("click", () => { vault.shown += PAGE_SIZE; renderVaultGrid(); });
-  $("vault-backup-btn").addEventListener("click", () => exportVaultBackup().catch((error) => toast(error.message, "error")));
+  $("vault-backup-btn").addEventListener("click", () => exportVaultBackup().catch((error) => { if (error.name !== "AbortError") toast(error.message, "error"); }));
   $("vault-restore-btn").addEventListener("click", () => $("vault-backup-file").click());
+  $("vault-gate-restore-btn")?.addEventListener("click", () => $("vault-backup-file").click());
   $("vault-backup-file").addEventListener("change", async (event) => { const file = event.target.files[0]; event.target.value = ""; if (file) restoreVaultBackup(file).catch((error) => toast(error.message || "Could not restore backup.", "error")); });
 
   ["pointerdown", "keydown", "touchstart"].forEach((eventName) =>
@@ -2985,7 +3169,10 @@ function bindVaultEvents() {
   );
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden" && vault.unlocked) {
-      lockVault("Vault locked because the app went to the background 🔒");
+      // A native file/share chooser hides the page but is not backgrounding:
+      // locking then would discard the selection the user is about to make.
+      if (window.__arjChooserPendingUntil && Date.now() < window.__arjChooserPendingUntil) return;
+      lockVault("Vault locked because the app went to the background 🔒", { broadcast: false });
     }
   });
   let autoLockTimer = null;
@@ -2995,7 +3182,7 @@ function bindVaultEvents() {
   };
   window.addEventListener("pagehide", () => {
     if (autoLockTimer !== null) { clearInterval(autoLockTimer); autoLockTimer = null; }
-    if (vault.unlocked) lockVault("Vault locked 🔒");
+    if (vault.unlocked) lockVault("Vault locked 🔒", { broadcast: false });
   });
   window.addEventListener("pageshow", startAutoLockTimer);
   function autoLockTick() {
@@ -3016,6 +3203,7 @@ function bindVaultEvents() {
 }
 
 async function unlockVault(pin, pinRecord) {
+  const startEpoch = vault.lockEpoch || 0;
   await recoverVaultJournal();
   const fresh = await idbGet("kv", "pin");
   if (pinRecord && fresh && (fresh.encSalt !== pinRecord.encSalt || fresh.hash !== pinRecord.hash)) {
@@ -3031,13 +3219,18 @@ async function unlockVault(pin, pinRecord) {
   // Shared data lock: migration/backfill cannot interleave with another
   // tab's PIN change/restore, and the epoch check catches a replacement
   // that finished while this tab was deriving its key.
-  const migration = await withVaultDataLock("shared", async () => {
+  let migration;
+  try {
+  migration = await withVaultDataLock("shared", async () => {
+    if ((vault.lockEpoch || 0) !== startEpoch || !vault.unlocked) throw new Error("Vault was locked while unlocking.");
     await assertVaultEpoch();
     const result = await migratePlaintextVaultRecords(vault.key);
     await ensureVaultIndex();
     await migrateVaultMetadata(vault.key).catch((error) => console.error("Vault metadata migration deferred", error));
     return result;
   });
+  } catch (error) { lockVault("Vault unlock did not finish, so it stayed locked 🔒"); throw error; }
+  if ((vault.lockEpoch || 0) !== startEpoch || !vault.unlocked) return; // locked mid-unlock: stay locked
   $("vault-setup").hidden = true;
   $("vault-unlock").hidden = true;
   $("vault-gate").hidden = true;
@@ -3163,9 +3356,10 @@ const withVaultDataLock = (mode, fn) => withWebLock("arjogallery-vault-data", mo
 /* Epoch guard: the encSalt captured at unlock identifies the PIN generation
    this tab's key belongs to. If another tab changed/restored the vault, a
    queued mutation must fail and lock instead of writing old-key records. */
-async function assertVaultEpoch() {
+async function assertVaultEpoch(expectedEncSalt) {
   const record = await idbGet("kv", "pin").catch(() => null);
-  if (!record || !vault.encSalt || record.encSalt !== vault.encSalt) {
+  const expected = expectedEncSalt || vault.encSalt;
+  if (!record || !expected || record.encSalt !== expected) {
     lockVault("Vault changed in another tab. Unlock with the current PIN 🔒", { broadcast: false });
     throw new Error("Vault changed in another tab, so this change was not saved. Unlock with the current PIN and try again.");
   }
@@ -3188,7 +3382,9 @@ async function refreshVaultGate() {
 }
 
 function lockVault(msg, options = {}) { vault.lockEpoch=(vault.lockEpoch||0)+1;
-  try { window.ArjNative?.clearShared?.(); } catch {}
+  // B1: never clearShared on lock: opening the share chooser hides the page,
+  // which locks the Vault; deleting cacheDir/shared then breaks the receiver.
+  // Native prune on launch / before next share (10 min) bounds decrypted copies.
   const wasUnlocked = vault.unlocked;
   vault.unlocked = false;
   vault.key = null;
@@ -3215,8 +3411,12 @@ function lockVault(msg, options = {}) { vault.lockEpoch=(vault.lockEpoch||0)+1;
   $("vault-unlock").hidden = false;
   $("pin-enter").value = "";
   vaultMsg(msg || "", "ok");
-  if (openModalId === "viewer-modal") closeModal("viewer-modal", { force: true });
-  else clearViewerImage();
+  if (openModalId === "viewer-modal" && viewer.source === "vault") closeModal("viewer-modal", { force: true });
+  else if (viewer.source === "vault") clearViewerImage();
+  window.__arjSecurityLocked = true;
+  const albumFilter = $("vault-album-filter");
+  if (albumFilter) { albumFilter.replaceChildren(new Option("All albums", "")); albumFilter.dataset.albumSignature = ""; }
+  if (openModalId === "settings-modal") closeModal("settings-modal", { force: true });
   if (wasUnlocked && options.broadcast !== false) broadcastSync("vault-lock");
 }
 
@@ -3227,13 +3427,14 @@ async function vaultAddBlob(blob, name) {
     throw new Error("Only image files can be added to the Vault.");
   }
   if (blob.size > MAX_IMAGE_BYTES) throw new Error("This image file is larger than 100 MB and was not added to the Vault.");
+  const capturedKey = vault.key, capturedEpoch = vault.encSalt;
   const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
   const thumbBlob = await makeThumbBlob(blob);
   const [photo, thumb, encryptedName, meta] = await Promise.all([
-    encryptBlob(vault.key, blob, `photo:${id}`),
-    encryptBlob(vault.key, thumbBlob, `thumb:${id}`),
-    encryptText(vault.key, sanitizeFilename(name, "photo"), `name:${id}`),
-    encryptText(vault.key, JSON.stringify({ ...normalizePhotoMeta(), added: Date.now(), size: blob.size, type: blob.type || "application/octet-stream" }), `meta:${id}`),
+    encryptBlob(capturedKey, blob, `photo:${id}`),
+    encryptBlob(capturedKey, thumbBlob, `thumb:${id}`),
+    encryptText(capturedKey, sanitizeFilename(name, "photo"), `name:${id}`),
+    encryptText(capturedKey, JSON.stringify({ ...normalizePhotoMeta(), added: Date.now(), size: blob.size, type: blob.type || "application/octet-stream" }), `meta:${id}`),
   ]);
   await putVaultRecord({
     id,
@@ -3243,18 +3444,18 @@ async function vaultAddBlob(blob, name) {
     thumb: stripEncryptedPayload(thumb),
     name: encryptedName,
     meta,
-  });
+  }, { epoch: capturedEpoch });
 }
 
-async function decryptRecordName(record) {
+async function decryptRecordName(record, key = vault.key, strict = false) {
   if (!record.encrypted) return sanitizeFilename(record.name, "photo");
-  try { return sanitizeFilename(await decryptText(vault.key, record.name, `name:${record.id}`), "photo"); }
-  catch { return "photo"; }
+  try { return sanitizeFilename(await decryptText(key, record.name, `name:${record.id}`), "photo"); }
+  catch (error) { if (strict) throw error; return "photo"; }
 }
-async function decryptRecordMeta(record) {
+async function decryptRecordMeta(record, key = vault.key, strict = false) {
   if (!record.encrypted || !record.meta) return normalizePhotoMeta(record);
-  try { const parsed = JSON.parse(await decryptText(vault.key, record.meta, `meta:${record.id}`)); return { ...normalizePhotoMeta(parsed), added: Number(parsed.added) || record.added || 0, size: Number(parsed.size) || record.photo?.size || 0, type: parsed.type || record.photo?.type || "application/octet-stream" }; }
-  catch { return normalizePhotoMeta(); }
+  try { const parsed = JSON.parse(await decryptText(key, record.meta, `meta:${record.id}`)); return { ...normalizePhotoMeta(parsed), added: Number(parsed.added) || record.added || 0, size: Number(parsed.size) || record.photo?.size || 0, type: parsed.type || record.photo?.type || "application/octet-stream" }; }
+  catch (error) { if (strict) throw error; return normalizePhotoMeta(); }
 }
 async function saveVaultMeta(recordOrId, meta) {
   assertVaultIdle();
@@ -3263,11 +3464,12 @@ async function saveVaultMeta(recordOrId, meta) {
   const record = await idbGet("photos", id);
   if (!record?.encrypted) throw new Error("Vault photo was not found.");
   invalidateVaultCache(id);
+  const capturedKey = vault.key, capturedEpoch = vault.encSalt;
   const previous = await decryptRecordMeta(record);
-  const encryptedMeta = await encryptText(vault.key, JSON.stringify({ ...clean, added: previous.added || 0, size: previous.size || 0, type: previous.type || "application/octet-stream" }), `meta:${id}`);
+  const encryptedMeta = await encryptText(capturedKey, JSON.stringify({ ...clean, added: previous.added || 0, size: previous.size || 0, type: previous.type || "application/octet-stream" }), `meta:${id}`);
   let updated = null;
   await withVaultDataLock("shared", async () => {
-    await assertVaultEpoch();
+    await assertVaultEpoch(capturedEpoch);
     const fresh = await idbGet("photos", id);
     if (!fresh?.encrypted) throw new Error("Vault photo was not found. It may have been deleted in another tab.");
     updated = { ...fresh, meta: encryptedMeta };
@@ -3351,7 +3553,7 @@ async function renderVaultGrid() {
     const date = document.createElement("span"); date.className = "cell-date"; date.textContent = safeDateText(photo.added);
     button.append(img, label, date);
     button.addEventListener("click", () => openPhotoViewer("vault", photo, photos));
-    li.appendChild(button); fragment.appendChild(li); rendered++;
+    li.appendChild(button); fragment.appendChild(li); if (url) rendered++;
   });
   grid.replaceChildren(fragment);
   $("vault-empty").hidden = photos.length > 0;
@@ -3364,11 +3566,13 @@ async function renderVaultGrid() {
   $("vault-toolbar").hidden = vault.photos.length === 0;
   $("vault-count").textContent = `${photos.length} photo${photos.length === 1 ? "" : "s"}`;
   $("vault-more-btn").hidden = photos.length <= vault.shown;
-  if (rendered !== pagePhotos.length) toast("Some vault thumbnails could not be decrypted. Those photos are shown as placeholders and were left untouched.", "error");
+  const failedThumbs = pagePhotos.filter((photo) => !vault.thumbUrls.has(photo.id)).map((photo) => photo.id).sort().join(",");
+  if (failedThumbs && vault.thumbToastKey !== failedThumbs) { vault.thumbToastKey = failedThumbs; toast("Some vault thumbnails could not be decrypted. Those photos are shown as placeholders and were left untouched.", "error"); }
+  if (!failedThumbs) vault.thumbToastKey = "";
 }
-const viewer = { source: "library", photo: null, list: [], objectUrl: null };
-async function viewerBlob(photo) {
-  if (viewer.source === "vault") {
+const viewer = { source: "library", photo: null, list: [], objectUrl: null, gen: 0 };
+async function viewerBlob(photo, source = viewer.source) {
+  if (source === "vault") {
     if (!vault.unlocked || !vault.key) throw new Error("Unlock the Vault first.");
     // Grid entries are index-only; load this one photo ciphertext on demand.
     const record = photo.photo ? photo : await idbGet("photos", photo.id);
@@ -3384,11 +3588,14 @@ async function viewerBlob(photo) {
 }
 async function openPhotoViewer(source, photo, list = [photo]) {
   const epoch=vault.lockEpoch||0;
+  const gen = ++viewer.gen;
   try {
-    viewer.source = source; viewer.photo = photo; viewer.list = list.length ? list : [photo];
-    const blob = await viewerBlob(photo);
+    const blob = await viewerBlob(photo, source);
+    if (gen !== viewer.gen) return; // a newer prev/next won; never show A while acting on B
     if (source==="vault" && (epoch!==(vault.lockEpoch||0) || !vault.unlocked)) return;
+    viewer.source = source; viewer.photo = photo; viewer.list = list.length ? list : [photo];
     clearViewerImage();
+    $("viewer-img").classList.remove("zoomed"); $("viewer-zoom-btn").setAttribute("aria-pressed", "false");
     viewer.objectUrl = URL.createObjectURL(blob);
     if (source === "vault") { vault.viewerObjectUrl = trackObjectUrl(viewer.objectUrl); }
     const img = $("viewer-img"); img.src = viewer.objectUrl; img.alt = photo.name; img.dataset.id = photo.id;
@@ -3397,27 +3604,30 @@ async function openPhotoViewer(source, photo, list = [photo]) {
     $("viewer-favorite-btn").textContent = meta.favorite ? "★ Favorite" : "☆ Favorite";
     $("viewer-favorite-btn").setAttribute("aria-pressed", String(meta.favorite));
     const dims = photo.width && photo.height ? `${photo.width} × ${photo.height} px · ` : "";
-    $("viewer-info").textContent = `${source === "vault" ? "Encrypted vault" : "Library"} · ${dims}${formatBytes(photo.size || blob.size)} · ${Number.isFinite(Number(photo.added)) && Number(photo.added) > 0 ? new Date(Number(photo.added)).toLocaleString("en-US") : "Unknown date"}${meta.albums.length ? " · Albums: " + meta.albums.join(", ") : ""}${meta.tags.length ? " · Tags: " + meta.tags.join(", ") : ""}`;
     const index = viewer.list.findIndex((item) => item.id === photo.id);
+    $("viewer-info").textContent = `${source === "vault" ? "Encrypted vault" : "Library"} · ${dims}${formatBytes(photo.size || blob.size)} · ${Number.isFinite(Number(photo.added)) && Number(photo.added) > 0 ? new Date(Number(photo.added)).toLocaleString("en-US") : "Unknown date"}${meta.albums.length ? " · Albums: " + meta.albums.join(", ") : ""}${meta.tags.length ? " · Tags: " + meta.tags.join(", ") : ""}${index >= 0 ? ` · ${index + 1} of ${viewer.list.length}` : ""}`;
     $("viewer-prev-btn").disabled = index <= 0;
     $("viewer-next-btn").disabled = index < 0 || index >= viewer.list.length - 1;
     $("viewer-back").textContent = source === "vault" ? "← Back to Vault" : "← Back to Library";
+    $("viewer-modal").setAttribute("aria-label", source === "vault" ? "Vault photo viewer" : "Library photo viewer");
     openModal("viewer-modal"); touchVaultActivity();
   } catch (error) { console.error(error); toast("Could not open this photo.", "error"); }
 }
-async function openViewer(photo) { return openPhotoViewer("vault", photo, vault.photos); }
-function closeViewer() { closeModal("viewer-modal"); }
+let viewerOpBusy = false;
 async function exportViewerPhoto(event, share = false) {
-  if (!viewer.photo) return;
+  if (!viewer.photo || viewerOpBusy) return;
+  viewerOpBusy = true;
+  const photo = viewer.photo, source = viewer.source, epoch = vault.lockEpoch || 0;
   const button = event.currentTarget; setBusy(button, true, "Cleaning…");
   try {
-    const original = await viewerBlob(viewer.photo);
-    const cleaned = await reencodeImageBlob(original, { preferredType: original.type === "image/png" ? "image/png" : "image/jpeg", quality: 0.92, background: "#ffffff" });
-    if (share) await shareBlob(cleaned.blob, `${viewer.photo.name}-arjogallery-clean`);
-    else if (!(await download(cleaned.blob, `${viewer.photo.name}-arjogallery-clean`))) throw new Error("Export could not be saved on this device.");
+    const original = await viewerBlob(photo, source);
+    const cleaned = await reencodeImageBlob(original, { preferredType: original.type === "image/png" ? "image/png" : "image/jpeg", quality: defaultExportQuality(), background: "#ffffff" });
+    if (source === "vault" && (epoch !== (vault.lockEpoch || 0) || !vault.unlocked)) throw new Error("Vault locked, so the clean copy was not exported.");
+    if (share) await shareBlob(cleaned.blob, `${photo.name}-arjogallery-clean`);
+    else if (!(await download(cleaned.blob, `${photo.name}-arjogallery-clean`))) throw new Error("Export could not be saved on this device.");
     toast(cleaned.capped ? `Prepared metadata-clean copy at ${cleaned.width} × ${cleaned.height} px` : "Prepared metadata-clean copy", "success");
   } catch (error) { if (error.name !== "AbortError") toast(error.message || "Could not export a clean copy.", "error"); }
-  finally { setBusy(button, false); }
+  finally { viewerOpBusy = false; setBusy(button, false); }
 }
 async function deleteViewerPhoto() {
   if (!viewer.photo) return;
@@ -3438,11 +3648,29 @@ async function deleteViewerPhoto() {
     toast(storageErrorMessage(error, "Could not delete this photo. It was not removed."), "error");
     return;
   }
+  library.selected.delete(id);
   viewer.photo = null; viewer.list = [];
   closeModal("viewer-modal", { force: true });
   if (source === "vault") await renderVaultGrid(); else await renderLibrary({ reload: true });
   document.querySelector(source === "vault" ? "#vault-grid .vault-cell" : "#library-grid .vault-cell")?.focus({ preventScroll: true });
   toast("Deleted", "success");
+}
+async function editViewerMetaList(key) {
+  if (!viewer.photo) return;
+  const meta = normalizePhotoMeta(viewer.photo.meta || viewer.photo);
+  const value = await askTextEntry(key === "tags" ? "Tags (comma separated)" : "Albums (comma separated)",
+    key === "tags" ? "Edit tags" : "Edit albums", { initial: meta[key].join(", ") });
+  if (value === null) return;
+  meta[key] = cleanStringList(value.split(",").map((item) => item.trim()).filter(Boolean));
+  try {
+    if (viewer.source === "vault") { viewer.photo = await saveVaultMeta(viewer.photo.id, meta); await renderVaultGrid(); }
+    else { await updateLibraryPhotos([viewer.photo.id], () => ({ [key]: meta[key] })); viewer.photo = { ...viewer.photo, [key]: meta[key] }; }
+    const at = viewer.list.findIndex((item) => item.id === viewer.photo.id);
+    if (at >= 0) viewer.list[at] = viewer.photo;
+    const infoMeta = normalizePhotoMeta(viewer.photo.meta || viewer.photo);
+    $("viewer-info").textContent = `${viewer.source === "vault" ? "Encrypted vault" : "Library"} · ${formatBytes(viewer.photo.size || 0)}${infoMeta.albums.length ? " · Albums: " + infoMeta.albums.join(", ") : ""}${infoMeta.tags.length ? " · Tags: " + infoMeta.tags.join(", ") : ""}${at >= 0 ? ` · ${at + 1} of ${viewer.list.length}` : ""}`;
+    toast(key === "tags" ? "Tags saved" : "Albums saved", "success");
+  } catch (error) { toast(storageErrorMessage(error, "Could not save that change."), "error"); }
 }
 async function toggleViewerFavorite() {
   if (!viewer.photo) return;
@@ -3459,17 +3687,21 @@ async function toggleViewerFavorite() {
     toast(storageErrorMessage(error, "Could not update this photo."), "error");
     return;
   }
+  // Keep list/cache entries in sync (B7) so prev/next navigation and the
+  // grid do not show the stale favorite state.
+  const syncFavorite = (entry) => { if (entry && entry.id === viewer.photo.id) { if (entry.meta) entry.meta = { ...entry.meta, favorite: meta.favorite }; entry.favorite = meta.favorite; } };
+  viewer.list.forEach(syncFavorite);
+  vault.photos.forEach(syncFavorite);
+  library.photos.forEach(syncFavorite);
   $("viewer-favorite-btn").textContent = meta.favorite ? "★ Favorite" : "☆ Favorite";
   $("viewer-favorite-btn").setAttribute("aria-pressed", String(meta.favorite));
 }
 function serializeEncryptedPayload(payload) {
-  const out = { iv: bytesToBase64(payload.iv), ciphertext: bytesToBase64(payload.ciphertext) };
-  if (payload.type !== undefined) out.type = payload.type;
-  if (payload.size !== undefined) out.size = payload.size;
-  return out;
+  // Never export legacy plaintext type/size alongside ciphertext.
+  return { iv: bytesToBase64(payload.iv), ciphertext: bytesToBase64(payload.ciphertext) };
 }
 function deserializeEncryptedPayload(payload) {
-  return { iv: base64ToBytes(payload.iv), ciphertext: base64ToBytes(payload.ciphertext).buffer, type: payload.type, size: payload.size };
+  return { iv: base64ToBytes(payload.iv), ciphertext: base64ToBytes(payload.ciphertext).buffer };
 }
 function openPinChangeModal() {
   if (!vault.unlocked || !vault.key) return;
@@ -3495,11 +3727,24 @@ async function changeVaultPin(event) {
   setBusy(button, true, "Re-encrypting…");
   const wasUnlocked = vault.unlocked;
   try {
-    const pinRecord = await idbGet("kv", "pin");
-    if (!pinRecord || !timingSafeEqual(await hashPin(current, pinRecord.salt, pinRecord.verifierIterations || 150000), pinRecord.hash)) {
-      fail("Current PIN is incorrect.");
-      return;
-    }
+    // Verify + wrong-PIN counter inside admin lock: concurrent tabs cannot
+    // lose counter increments or race lockout (D9).
+    const pinCheck = await withVaultAdminLock(async () => {
+      const pinRecord = await idbGet("kv", "pin");
+      if (pinRecord?.lockedUntil && pinRecord.lockedUntil > Date.now()) return { locked: Math.ceil((pinRecord.lockedUntil - Date.now()) / 1000) };
+      if (!pinRecord || !timingSafeEqual(await hashPin(current, pinRecord.salt, pinRecord.verifierIterations || 150000), pinRecord.hash)) {
+        if (pinRecord) {
+          const failedAttempts = Number(pinRecord.failedAttempts || 0) + 1;
+          const delay = lockoutDelayMs(failedAttempts);
+          await idbPut("kv", { ...pinRecord, failedAttempts, lockedUntil: delay ? Date.now() + delay : 0 }).catch(() => {});
+          await recordIntruderAttempt().catch(() => {});
+        }
+        return { wrong: true };
+      }
+      return { ok: true };
+    });
+    if (pinCheck.locked) { fail(`Too many wrong attempts. Try again in ${pinCheck.locked} seconds.`); return; }
+    if (!pinCheck.ok) { fail("Current PIN is incorrect."); return; }
     const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
     const encSalt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
     const newKey = await deriveVaultKey(next, encSalt);
@@ -3539,8 +3784,8 @@ async function changeVaultPin(event) {
       const [photoBlob, thumbBlob, name, meta] = await Promise.all([
         decryptBlob(oldKey, record.photo, `photo:${id}`),
         decryptBlob(oldKey, record.thumb, `thumb:${id}`),
-        decryptRecordName(record),
-        decryptRecordMeta(record),
+        decryptRecordName(record, oldKey, true),
+        decryptRecordMeta(record, oldKey, true),
       ]);
       const type = meta.type || record.photo?.type || photoBlob.type || "application/octet-stream";
       const [photo, thumb, encryptedName, encryptedMeta] = await Promise.all([
@@ -3580,14 +3825,16 @@ async function changeVaultPin(event) {
 async function exportVaultBackup() {
   if (!vault.unlocked) return;
   assertVaultIdle();
-  if (!(await askConfirm("Export an encrypted vault backup? Anyone with the backup can try PINs offline, so store it securely and use a long PIN.")) ) return;
+  const operationToken = "backup:" + Date.now() + ":" + Math.random();
+  vault.operation = operationToken;
+  try {
+  const pickerPath = !window.ArjNative?.saveStart && Boolean(window.showSaveFilePicker);
+  if (!pickerPath && !(await askConfirm("Export an encrypted vault backup? Anyone with the backup can try PINs offline, so store it securely and use a long PIN.")) ) return;
   // Shared data lock + epoch for the whole export (Qwen M1): a PIN change
   // in another tab can no longer interleave and produce a mixed-generation
   // backup, and plaintext migration runs inside the same lock instead of
   // bypassing it through the internal write path.
   const capturedKey = vault.key;
-  vault.operation = "backup";
-  try {
   await withVaultDataLock("exclusive", async () => {
     await assertVaultEpoch();
     if (!vault.unlocked || vault.key !== capturedKey) throw new Error("Vault locked during backup, so no backup was exported.");
@@ -3598,6 +3845,7 @@ async function exportVaultBackup() {
     if (mig.failed) throw new Error("A legacy Vault photo could not be encrypted, so no backup was exported. Nothing was changed.");
     await assertVaultEpoch();
     const ids = await idbGetAllKeys("photos");
+    if (ids.length > 5000) throw new Error("This vault has more than 5,000 photos, so a single backup would not be restorable. Nothing was exported.");
     const header = `{"app":"ARJO Gallery","kind":"encrypted-vault-backup","version":1,"exportedAt":${JSON.stringify(new Date().toISOString())},"pin":${JSON.stringify({ salt: pin.salt, encSalt: pin.encSalt, hash: pin.hash, verifierIterations: pin.verifierIterations || 150000, version: 2 })},"records":[`;
     const serializeRecord = async (id) => {
       const record = await idbGet("photos", id);
@@ -3605,15 +3853,26 @@ async function exportVaultBackup() {
       if (!record.photo?.iv || !record.photo?.ciphertext || !record.thumb?.iv || !record.thumb?.ciphertext || !record.name?.iv || !record.name?.ciphertext) {
         throw new Error("One Vault record is incomplete, so the backup was stopped and nothing was exported. That record was left untouched.");
       }
-      return JSON.stringify({ id: record.id, version: 2, encrypted: true, photo: serializeEncryptedPayload(record.photo), thumb: serializeEncryptedPayload(record.thumb), name: serializeEncryptedPayload(record.name), meta: record.meta ? serializeEncryptedPayload(record.meta) : null });
+      for (const payload of [record.photo, record.thumb, record.name, record.meta]) if (payload && serializeEncryptedPayload(payload).ciphertext.length > MAX_BACKUP_PAYLOAD_B64) throw new Error("One Vault photo is too large for a restorable backup, so nothing was exported.");
+      // A backup that cannot decrypt is a false backup: verify every
+      // payload with the captured key before exporting success.
+      try {
+        await decryptBlob(capturedKey, record.photo, `photo:${record.id}`);
+        await decryptBlob(capturedKey, record.thumb, `thumb:${record.id}`);
+        await decryptText(capturedKey, record.name, `name:${record.id}`);
+        if (record.meta) await decryptText(capturedKey, record.meta, `meta:${record.id}`);
+      } catch { throw new Error("One Vault photo could not be decrypted, so no backup was exported. That record was left untouched."); }
+      const text = JSON.stringify({ id: record.id, version: 2, encrypted: true, photo: serializeEncryptedPayload(record.photo), thumb: serializeEncryptedPayload(record.thumb), name: serializeEncryptedPayload(record.name), meta: record.meta ? serializeEncryptedPayload(record.meta) : null });
+      return text;
     };
+    const preflightBackup = async () => { let total = header.length + 2; for (const id of ids) total += (await serializeRecord(id)).length + 1; if (total > 512 * 1024 * 1024) throw new Error("This vault backup would exceed 512 MB and would not be restorable, so nothing was exported."); };
     let saved;
     if (window.ArjNative?.saveStart) {
       // Stream header/records/footer straight to the native saver; a large
       // vault never exists as retained parts + a finished Blob (Qwen V6).
       // Serialize the first record before opening the file so an incomplete
       // vault fails before any file is created.
-      for (const id of ids) await serializeRecord(id); // validate pass, discarded
+      await preflightBackup(); // validate + restorable-size pass, discarded
       async function* backupParts() {
         yield header;
         let first = true;
@@ -3623,27 +3882,80 @@ async function exportVaultBackup() {
       saved = await nativeSaveTextParts(backupParts(), "arjo-gallery-vault-backup.json");
       if (!saved) throw new Error("The backup file could not be saved on this device. Your photos were not changed.");
       toast("Encrypted vault backup saved on this device", "success");
+    } else if (window.showSaveFilePicker) {
+      // Stream to the chosen file (B4): serialized records are written and
+      // released one at a time instead of retained as parts + Blob.
+      await preflightBackup(); // validate before picker
+      // Confirm after preflight so the click gives fresh transient
+      // activation for showSaveFilePicker on large vaults.
+      if (!(await askConfirm("Export an encrypted vault backup? Anyone with the backup can try PINs offline, so store it securely and use a long PIN."))) return;
+      const handle = await window.showSaveFilePicker({ suggestedName: "arjo-gallery-vault-backup.json", types: [{ description: "ARJO Gallery vault backup", accept: { "application/json": [".json"] } }] });
+      const writable = await handle.createWritable();
+      try {
+        await writable.write(header);
+        let first = true;
+        for (const id of ids) { await writable.write((first ? "" : ",") + await serializeRecord(id)); first = false; }
+        await writable.write("]}");
+        await writable.close();
+      } catch (error) { await writable.abort?.().catch(() => {}); throw error; }
+      saved = true;
+      toast("Encrypted vault backup exported", "success");
     } else {
+      await preflightBackup();
       const parts = [header];
       let first = true;
       for (const id of ids) { parts.push((first ? "" : ",") + await serializeRecord(id)); first = false; }
       parts.push("]}");
       saved = await download(new Blob(parts, { type: "application/json" }), "arjo-gallery-vault-backup.json");
-      if (saved) toast("Encrypted vault backup exported", "success");
+      if (!saved) throw new Error("The backup file could not be saved on this device. Your photos were not changed.");
+      toast("Encrypted vault backup exported", "success");
     }
   });
-  } finally { if (vault.operation === "backup") vault.operation = null; }
+  } finally { if (vault.operation === operationToken) vault.operation = null; }
 }
 async function restoreVaultBackup(file) {
   assertVaultIdle();
+  const operationToken = "restore:" + Date.now() + ":" + Math.random();
+  vault.operation = operationToken;
+  try { return await restoreVaultBackupInner(file, operationToken); }
+  finally { if (vault.operation === operationToken) vault.operation = null; }
+}
+async function restoreVaultBackupInner(file, operationToken) {
+  const snapshotPin = await idbGet("kv", "pin").catch(() => null);
+  const snapshotIds = (await idbGetAllKeys("photos")).slice().sort().join("\u0000");
+  const snapshotEncSalt = snapshotPin?.encSalt || "";
   if (file.size > 512 * 1024 * 1024) throw new Error("Backup file is larger than 512 MB and was not restored.");
   // Pass 1 (streaming): validate every record and collect ids only.
   const ids = [];
   const { header } = await readVaultBackup(file, async (record) => { ids.push(record.id); });
+  // Verify the backup PIN and that every payload actually decrypts BEFORE
+  // anything is replaced: a corrupted backup or a forgotten backup PIN must
+  // never destroy the current vault.
+  const backupPin = await askTextEntry("Backup PIN", "Enter the PIN this backup was exported with", { password: true });
+  if (!backupPin) return;
+  if (!timingSafeEqual(await hashPin(backupPin, header.pin.salt, header.pin.verifierIterations || 150000), header.pin.hash)) {
+    throw new Error("That PIN does not match this backup, so nothing was restored. Your current vault was not changed.");
+  }
+  const backupKey = await deriveVaultKey(backupPin, header.pin.encSalt);
+  await readVaultBackup(file, async (record) => {
+    try {
+      await decryptBlob(backupKey, deserializeEncryptedPayload(record.photo), `photo:${record.id}`);
+      await decryptBlob(backupKey, deserializeEncryptedPayload(record.thumb), `thumb:${record.id}`);
+      await decryptText(backupKey, deserializeEncryptedPayload(record.name), `name:${record.id}`);
+      if (record.meta) await decryptText(backupKey, deserializeEncryptedPayload(record.meta), `meta:${record.id}`);
+    } catch { throw new Error("This backup is damaged and cannot be decrypted, so nothing was restored. Your current vault was not changed."); }
+  });
   const existing = await idbGet("kv", "pin");
   const when = header.exportedAt ? ` exported ${new Date(header.exportedAt).toLocaleString("en-US")}` : "";
   if ((existing || (await idbGetAllKeys("photos")).length) && !(await askConfirm(`Replace the current vault with this backup${when} (${ids.length} encrypted photo(s))? The replacement is journaled and crash-safe. Export the current vault first if needed.`)) ) return;
-  const pinRecord = { k: "pin", salt: header.pin.salt, encSalt: header.pin.encSalt, hash: header.pin.hash, verifierIterations: Number(header.pin.verifierIterations) || 150000, version: 2, failedAttempts: 0, lockedUntil: 0 };
+  // Re-check the live vault did not change during the long verify/confirm
+  // window; abort instead of silently deleting photos added meanwhile.
+  const nowPin = await idbGet("kv", "pin");
+  const nowIds = (await idbGetAllKeys("photos")).slice().sort().join("\u0000");
+  if ((nowPin?.encSalt || "") !== snapshotEncSalt || nowIds !== snapshotIds) throw new Error("The Vault changed while this backup was being checked, so nothing was restored. Try again.");
+  // Rehash verifier at full KDF strength: never import a weak legacy
+  // iteration count that makes offline PIN guessing fast.
+  const pinRecord = { k: "pin", salt: header.pin.salt, encSalt: header.pin.encSalt, hash: await hashPin(backupPin, header.pin.salt, VAULT_KDF_ITERATIONS), verifierIterations: VAULT_KDF_ITERATIONS, version: 2, failedAttempts: 0, lockedUntil: 0 };
   // Pass 2 (streaming): feed records into journal staging through a bounded
   // queue, so a large backup is never held whole in memory (Qwen V6).
   const queue = [];
@@ -3671,7 +3983,7 @@ async function restoreVaultBackup(file) {
         name: deserializeEncryptedPayload(record.name),
         meta: record.meta ? deserializeEncryptedPayload(record.meta) : null,
       };
-    });
+    }, { operationToken });
   } catch (error) {
     aborted = true; wake();
     await feed.catch(() => {});
@@ -3689,11 +4001,12 @@ async function restoreVaultBackup(file) {
 /* ================= privacy tab ================= */
 
 let exifSourceFiles = [];
+let exifGen = 0;
 
 function bindExifEvents() {
   $("exif-open-btn").addEventListener("click", () => $("exif-file").click());
   $("exif-file").addEventListener("change", async (event) => {
-    const chosen = [...event.target.files].filter((file) => file.type.startsWith("image/"));
+    const chosen = [...event.target.files].filter(isImageFile);
     const files = chosen.slice(0, MAX_LIBRARY_IMPORT);
     event.target.value = "";
     if (chosen.length > files.length) toast(`Only the first ${MAX_LIBRARY_IMPORT} photos are inspected; ${chosen.length - files.length} skipped.`, "error");
@@ -3705,13 +4018,22 @@ function bindExifEvents() {
     if (!exifSourceFiles.length) return;
     const button = event.currentTarget; setBusy(button, true, "Stripping…");
     try {
-      let done = 0;
+      let done = 0, failed = 0;
+      const animated = [];
       for (const file of exifSourceFiles) {
-        const cleaned = await reencodeImageBlob(file, { preferredType: file.type === "image/png" ? "image/png" : "image/jpeg", quality: 0.92, background: "#ffffff" });
-        if (await download(cleaned.blob, `${sanitizeFilename(file.name.replace(/\.[^.]+$/, ""), "photo")}-clean`)) done++;
-        else throw new Error("A stripped copy could not be saved on this device.");
+        const head = ["image/webp","image/png"].includes(file.type) ? await file.slice(0, 65536).arrayBuffer().catch(() => null) : null;
+        if (isAnimatedImage(file, head)) animated.push(file);
       }
-      toast(`${done} stripped cop${done === 1 ? "y" : "ies"} exported — embedded metadata was not copied`, "success");
+      if (animated.length) toast("Animated images export as a still frame; originals stay unchanged.", "error");
+      for (const file of exifSourceFiles) {
+        try {
+          const cleaned = await reencodeImageBlob(file, { preferredType: file.type === "image/png" ? "image/png" : "image/jpeg", quality: defaultExportQuality(), background: "#ffffff" });
+          if (await download(cleaned.blob, `${sanitizeFilename(file.name.replace(/\.[^.]+$/, ""), "photo")}-clean`)) done++;
+          else failed++;
+        } catch { failed++; }
+      }
+      if (!done) throw new Error("Stripped copies could not be saved on this device.");
+      toast(`${done} stripped cop${done === 1 ? "y" : "ies"} exported${failed ? `, ${failed} failed — retry exports all files again` : " — embedded metadata was not copied"}`, failed ? "error" : "success");
     } catch (error) { console.error(error); toast(error.message || "Could not create stripped copies.", "error"); }
     finally { setBusy(button, false); }
   });
@@ -3729,20 +4051,22 @@ function appendExifRow(list, label, value, danger = false) {
 }
 
 async function showExif(files) {
+  const gen = ++exifGen;
   const list = $("exif-list"); list.replaceChildren();
-  let anyGps = false, anyRows = false;
+  let anyGps = false, anyRows = false, anyContainers = false;
   for (const file of files) {
     const buffer = await file.slice(0, 4 * 1024 * 1024).arrayBuffer();
+    if (gen !== exifGen) return;
     const containers = detectMetadataContainers(buffer, file.type);
     const tags = file.type === "image/jpeg" ? parseExif(buffer) : null;
     const rows = tags ? exifSummary(tags) : [];
-    anyGps ||= rows.some((row) => row.danger); anyRows ||= rows.length > 0;
+    anyGps ||= rows.some((row) => row.danger); anyRows ||= rows.length > 0; anyContainers ||= containers.length > 0;
     appendExifRow(list, file.name, containers.length ? `Detected: ${containers.join(", ")}` : "No common metadata container detected in the inspected bytes.");
     rows.forEach((row) => appendExifRow(list, row.label, row.value, row.danger));
     if (!rows.length) appendExifRow(list, "Readable EXIF", file.type === "image/jpeg" ? "No readable GPS/device EXIF tags found." : "Detailed EXIF parsing is JPEG-only; clean export still re-encodes pixels.");
   }
   list.hidden = false;
-  $("exif-clean").hidden = anyGps || anyRows;
+  $("exif-clean").hidden = anyGps || anyRows || anyContainers;
   $("exif-export-row").hidden = false;
 }
 
@@ -3860,7 +4184,8 @@ function renderLauncherDisguises() {
     button.className = "disguise-opt";
     button.setAttribute("role", "radio");
     button.setAttribute("aria-checked", String(disguise.key === current));
-    button.disabled = !native;
+    button.disabled = !native || Boolean(window.__arjSecurityLocked);
+    button.tabIndex = disguise.key === current ? 0 : -1;
     const img = document.createElement("img");
     img.src = disguise.icon;
     img.alt = "";
@@ -3885,6 +4210,14 @@ function renderLauncherDisguises() {
       }
       renderLauncherDisguises();
     });
+    button.addEventListener("keydown", (event) => {
+      if (!["ArrowRight","ArrowDown","ArrowLeft","ArrowUp","Home","End"].includes(event.key)) return;
+      event.preventDefault();
+      const options = [...grid.querySelectorAll(".disguise-opt:not([disabled])")];
+      const at = options.indexOf(button);
+      const next = event.key === "Home" ? options[0] : event.key === "End" ? options[options.length-1] : options[(at + (event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length];
+      options.forEach((o)=>{o.tabIndex=o===next?0:-1;}); next?.focus();
+    });
     return button;
   }));
   if (!native) {
@@ -3897,6 +4230,7 @@ function renderLauncherDisguises() {
 async function renderIntruderReport() {
   const info = $("intruder-info");
   if (!info) return;
+  if (window.__arjSecurityLocked) { info.textContent = "Unlock the Vault to view the break-in report."; return; }
   const attempts = await readIntruderLog();
   info.textContent = attempts.length
     ? `${attempts.length} failed vault PIN attempt${attempts.length === 1 ? "" : "s"} recorded. Last: ${new Date(attempts[attempts.length - 1]).toLocaleString()}.`
@@ -3911,7 +4245,6 @@ function bindSettingsEvents() {
     $("s-quality").value = safeStorageGet("ag-quality") || 92;
     $("s-density").value = safeStorageGet("ag-density") || "comfortable";
     $("s-sort").value = safeStorageGet("ag-sort") || "newest";
-    $("export-quality").value = $("s-quality").value;
     try {
       if (navigator.storage?.estimate) {
         const estimate = await navigator.storage.estimate();
@@ -3923,11 +4256,18 @@ function bindSettingsEvents() {
       $("storage-used").textContent = "unavailable";
     }
     settingsSnapshot = JSON.stringify([$("s-autolock").value, $("s-quality").value, $("s-density").value, $("s-sort").value]);
+    const pinExists = Boolean(await idbGet("kv", "pin").catch(() => null));
+    const securityLocked = pinExists && !vault.unlocked;
+    $("s-autolock").disabled = securityLocked;
+    if ($("intruder-clear")) $("intruder-clear").disabled = securityLocked;
+    window.__arjSecurityLocked = securityLocked;
+    window.__arjPinExists = pinExists;
     renderLauncherDisguises();
     renderIntruderReport().catch(() => {});
     openModal("settings-modal");
   });
   $("intruder-clear")?.addEventListener("click", async () => {
+    if (window.__arjSecurityLocked || !vault.unlocked) { toast("Unlock the Vault first to manage the break-in report.", "error"); return; }
     await idbDelete("kv", INTRUDER_LOG_KEY).catch(() => {});
     await renderIntruderReport().catch(() => {});
     toast("Break-in report cleared.", "success");
@@ -3957,7 +4297,7 @@ function bindSettingsEvents() {
   $("settings-close").addEventListener("click", () => closeSettings());
   $("settings-cancel").addEventListener("click", () => closeSettings());
   $("settings-save").addEventListener("click", () => {
-    const lock = Math.min(60, Math.max(1, Number($("s-autolock").value) || 5));
+    const lock = (window.__arjSecurityLocked || (window.__arjPinExists && !vault.unlocked)) ? Math.min(60, Math.max(1, Number(safeStorageGet("ag-autolock") || 5))) : Math.min(60, Math.max(1, Number($("s-autolock").value) || 5));
     const quality = Math.min(100, Math.max(50, Number($("s-quality").value) || 92));
     const saved = [
       safeStorageSet("ag-autolock", String(lock)),
@@ -4075,6 +4415,12 @@ if (typeof module !== "undefined" && module.exports) {
     vaultJournalAction,
     libraryIndexEntry,
     redactionPlan,
+    straightenCoverScale,
+    transformedDimensions,
+    base64ToBytes,
+    MAX_BACKUP_PAYLOAD_B64,
+    isImageFile,
+    isAnimatedImage,
     redactionDisplayBox,
     redactionSourceBox,
     validateLicenseKey,
@@ -4106,7 +4452,6 @@ if (typeof module !== "undefined" && module.exports) {
       return parts.length ? "You have " + parts.join(", and ") + "." : null;
     } catch (e) { return null; }
   }
-  function flush() { try {  } catch (e) { /* best effort before exit */ } }
   function closeDialog(result) {
     if (!open) return;
     open = false;
@@ -4116,7 +4461,6 @@ if (typeof module !== "undefined" && module.exports) {
     if (s) s(result);
   }
   function exitNow() {
-    flush();
     closeDialog(true);
     try {
       if (window.ArjNative && window.ArjNative.exitApp) { window.ArjNative.exitApp(); return; }
@@ -4193,6 +4537,9 @@ if (typeof module !== "undefined" && module.exports) {
       "Keep editing", "Discard changes", function () { closeDialog(true); onDiscard(); });
   }
   window.__arjRequestExit = function () { return showExit(); };
+  window.addEventListener("beforeunload", function (e) {
+    if (warning()) { e.preventDefault(); e.returnValue = ""; }
+  });
   window.__arjBack = function () {
     if (open) { closeDialog(false); return true; }
     if (document.querySelector(".arj-guide-backdrop")) { try { history.back(); } catch (e) {} return true; }

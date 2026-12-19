@@ -109,7 +109,7 @@ def main():
 
     aligned = WORK / "aligned.apk"
     run([BT / "zipalign", "-f", "-p", "4", unsigned, aligned])
-    dest = REPO / "release/ARJO-Gallery-1.0.7-android.apk"
+    dest = REPO / "release/ARJO-Gallery-1.0.8-android.apk"
     run([BT / "apksigner", "sign", "--ks", SIGN / "arj-release.keystore",
          "--ks-key-alias", "arj-release",
          "--ks-pass", f"file:{SIGN}/apksigner-pass.txt",
@@ -123,7 +123,7 @@ def main():
     run([BT / "zipalign", "-c", "-p", "4", dest])
     badging = subprocess.run([str(BT / "aapt2"), "dump", "badging", str(dest)],
                              env=env, check=True, capture_output=True, text=True).stdout
-    assert "versionCode='10007' versionName='1.0.7'" in badging, badging[:400]
+    assert "versionCode='10008' versionName='1.0.8'" in badging, badging[:400]
     assert "application-label:'ARJO Gallery'" in badging
     xml = subprocess.run([str(BT / "aapt2"), "dump", "xmltree", str(dest),
                           "--file", "AndroidManifest.xml"],
@@ -142,6 +142,7 @@ def main():
     with zipfile.ZipFile(dest) as z:
         assert b"LAUNCHER_DISGUISES" in z.read("assets/app.js")
         assert "assets/disguise/calculator.png" in z.namelist()
+        assert "assets/locale-en.js" in z.namelist()
     print(f"APK {dest} bytes={dest.stat().st_size} sha256={sha256(dest)}")
     print(f"dex classes={sorted(in_dex)}")
 

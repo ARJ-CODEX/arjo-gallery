@@ -73,6 +73,8 @@
           <strong id="library-selected-count">0 selected</strong>
           <button class="btn btn-ghost btn-small" data-library-batch="favorite" type="button">★ Favorite</button>
           <button class="btn btn-ghost btn-small" data-library-batch="album" type="button">Album</button>
+          <button class="btn btn-ghost btn-small" data-library-batch="album-remove" type="button">Remove album</button>
+          <button class="btn btn-ghost btn-small" data-library-batch="tag" type="button">Tag</button>
           <button class="btn btn-ghost btn-small" data-library-batch="archive" type="button">Archive</button>
           <button class="btn btn-ghost btn-small" data-library-batch="export" type="button">Clean export</button>
           <button class="btn btn-ghost btn-small" data-library-batch="share" type="button">Share</button>
@@ -235,6 +237,7 @@
           <button class="btn btn-primary" id="pin-unlock-btn">🔓 Unlock</button>
         </div>
         <p class="insight" id="vault-msg"></p>
+        <div class="form-row"><button class="btn btn-ghost btn-small" id="vault-gate-restore-btn" type="button">Restore encrypted backup</button></div>
       </div>
 
       <!-- Unlocked state -->
@@ -318,10 +321,10 @@
       </div>
       <div class="settings-grid">
         <label>Auto-lock vault after (minutes)
-          <input type="number" id="s-autolock" min="1" max="60" / lang="en" dir="ltr" inputmode="numeric">
+          <input type="number" id="s-autolock" min="1" max="60" lang="en" dir="ltr" inputmode="numeric">
         </label>
         <label>Export quality default (%)
-          <input type="number" id="s-quality" min="50" max="100" / lang="en" dir="ltr" inputmode="numeric">
+          <input type="number" id="s-quality" min="50" max="100" lang="en" dir="ltr" inputmode="numeric">
         </label>
         <label>Library grid<select id="s-density"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label>
         <label>Default sort<select id="s-sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Name A–Z</option><option value="size">Largest first</option></select></label>
@@ -362,7 +365,7 @@
   </div>
 
   <!-- ======= Fullscreen vault viewer ======= -->
-  <div class="modal-overlay viewer-overlay" id="viewer-modal" hidden role="dialog" aria-modal="true" aria-label="Vault photo viewer">
+  <div class="modal-overlay viewer-overlay" id="viewer-modal" hidden role="dialog" aria-modal="true" aria-labelledby="viewer-name" aria-describedby="viewer-info">
     <div class="viewer-topbar">
       <button class="btn btn-ghost btn-small back-btn" id="viewer-back" type="button">← Back</button>
       <span class="subview-title" id="viewer-name">Photo</span>
@@ -373,6 +376,8 @@
     <div class="viewer-actions">
       <button class="btn btn-ghost btn-small" id="viewer-prev-btn" type="button">← Previous</button>
       <button class="btn btn-ghost btn-small" id="viewer-favorite-btn" type="button" aria-pressed="false">☆ Favorite</button>
+      <button class="btn btn-ghost btn-small" id="viewer-tags-btn" type="button">Tags</button>
+      <button class="btn btn-ghost btn-small" id="viewer-albums-btn" type="button">Albums</button>
       <button class="btn btn-ghost btn-small" id="viewer-edit-btn" type="button">Edit</button>
       <button class="btn btn-ghost btn-small" id="viewer-share-btn" type="button">Share clean</button>
       <button class="btn btn-ghost btn-small" id="viewer-original-btn" type="button">Export original</button>

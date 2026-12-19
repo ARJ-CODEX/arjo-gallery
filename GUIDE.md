@@ -5,11 +5,11 @@ ARJO Gallery is an offline photo library, photo studio, privacy tool, and encryp
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.7 (2026-12-19)
+**Current version:** 1.0.8 (2026-12-19)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.7`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.8`)
 
-Version 1.0.7 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.7-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.0.8 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.8-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 
@@ -75,8 +75,8 @@ Version 1.0.7 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.7
 ## Data safety and platform notes
 
 - Clearing browser/app data can remove Library and Vault records. Export important photos and encrypted Vault backups before changing devices, browsers, signing keys, or app profiles.
-- Web Crypto and service workers require HTTPS or localhost. Install the PWA for offline use after the first successful load.
-- Android release signing, native save/share behavior, and generated manifest permissions require device verification. The repository CI workflow is debug-signed unless owner signing secrets are configured; the official GitHub Release APK is signed with the A.R.J Android release key. The web/PWA build cannot provide Android FLAG_SECURE screenshot/recents protection, MediaStore gallery saving, or native share targets; those require a native build verified on a real device, and are not claimed here.
+- Web Crypto and service workers require HTTPS or localhost. The signed Android APK is the release; there is no Web/PWA release.
+- Android release signing, native save/share behavior, and generated manifest permissions require device verification. The repository CI workflow is debug-signed unless owner signing secrets are configured; the official GitHub Release APK is signed with the A.R.J Android release key. The shipped manual Android shell provides FLAG_SECURE, MediaStore saving, and native share targets.
 - Sharing uses the operating system share sheet when file sharing is supported; otherwise ARJO Gallery downloads a clean copy.
 
 ## Troubleshooting
@@ -101,14 +101,6 @@ Contributor credit is recognition only. It does not transfer ownership, copyrigh
 Proprietary A.R.J License. All rights reserved. See `LICENSE`.
 
 A.R.J
-## Verified limitations
-
-- Service-worker installation no longer fails if optional binary icons are absent from a text-only repository snapshot; core text assets are required and icons are cached opportunistically. Proper PNG/ICO files should still be uploaded for install prompts and launchers.
-- Vault storage uses separate IndexedDB stores: full encrypted records, a lightweight encrypted index (encrypted name/organization metadata only — no plaintext dates, sizes, or types; those live inside the encrypted metadata), encrypted thumbnails, and a staging store used only by the crash-safe PIN-change/restore journal. The Library likewise lists and searches from a lightweight index and loads thumbnails per page, so large collections do not hold every original photo in memory. Grid rendering reads the index, decrypts names/metadata with bounded parallelism (8 at a time), and fetches/decrypts only the visible page of thumbnails; a photo's ciphertext is loaded only when that photo is opened, exported, or re-encrypted. Pre-v3 vaults are backfilled one record at a time on unlock, and plaintext legacy records still migrate retry-safely. Search/sort still decrypts every name/metadata entry while unlocked (small), and the Library (not encrypted) still loads its local records for organization.
-- New PINs require 6–12 digits. PIN verifier and encryption key derivation use 600,000 PBKDF2-SHA256 iterations; older verifiers upgrade after successful unlock. Local lockout counters can be tampered with by someone who can edit the device database, so they are a delay, not a security boundary.
-- Vault added dates, sizes, and types live inside encrypted metadata; older records are migrated and stripped of plaintext fields on unlock. Ciphertext sizes and record counts remain visible to someone with database access.
-- Images over 100 MB or 80 megapixels are rejected before Studio/Library/Vault processing to reduce memory failure. Browser decoders may still use substantial memory below those limits.
-- Android MediaStore saving, native share targets, FLAG_SECURE screenshots/recents protection, generated permissions, and release signing require native project/device verification and owner signing material. The web app cannot honestly claim those protections.
 
 ## Back button and exiting
 

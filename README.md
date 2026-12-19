@@ -10,11 +10,11 @@
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.7 (2026-12-19)
+**Current version:** 1.0.8 (2026-12-19)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.7`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.8`)
 
-Version 1.0.7 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.7-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.0.8 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.8-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 
@@ -55,10 +55,10 @@ See the complete guide in `GUIDE.md` or select **Guide** inside the app. Researc
 - 🔍 **JPEG EXIF inspector** — shows readable GPS, device, timestamp, and camera-setting tags when present
 - 🔐 **Encrypted vault** — photos, thumbnails, and names are encrypted at rest with AES-GCM; the key is derived from the PIN with PBKDF2 and kept only in memory while unlocked. Separate index/thumbnail stores keep large vaults responsive: the grid never loads every photo ciphertext, and names/thumbnails decrypt with bounded parallelism
 - 🕶️ **Launcher disguise + break-in report (free)** — switch the Android home-screen icon **and name** to another A.R.J app (CalcForge Lite, NoteForge, TaskForge, ARJO Music, HealthForge) from Settings; failed vault PIN attempts are timestamped on-device and reported after unlock. Features competitors charge for, included free; see `docs/COMPETITOR_DISSECTION.md`
-- 🧭 **Clear navigation** — main menu tabs, Back/Close controls, Escape handling, browser-history support, and native Android back handling when the Capacitor App plugin is available
+- 🧭 **Clear navigation** — main menu tabs, Back/Close controls, Escape handling, browser-history support, and native Android back handling in the shipped manual WebView shell
 - **Honest storage states** — full or blocked storage is reported as such (never as an empty library, PIN setup, or a successful save), and one corrupt record cannot break the Library or Vault grid
 - **Smooth interaction** — glossy red-led ARJO identity, transform/opacity transitions with entrance motion capped to the first screenful of grid cells, cached Library/Vault grid rendering, display-resolution Studio preview with `requestAnimationFrame` throttling, and complete `prefers-reduced-motion` support (animation and transform states off)
-- 📱 **PWA** — installable, with a network-first service worker, offline cache fallback, and a red-dominant icon set (192/512, maskable, Apple touch, ICO, and SVG) framed for phone launcher masks
+- 📱 **Native Android** — signed APK with a red-dominant icon set framed for phone launcher masks; there is no Web/PWA release
 - 🌑 **Dark glossy theme** — glossy red is dominant, supported by glossy black and shiny gold
 
 ## Privacy and security model
@@ -110,13 +110,13 @@ Tests cover vault cryptography, plaintext migration safety, metadata-export boun
 
 ## Android
 
-The GitHub Actions workflow builds a Capacitor APK and attaches `ArjoGallery-android.apk` to version-tag releases.
+The shipped APK uses the manual Android WebView shell in `android-shell/`. The GitHub Actions workflow is manual-only and builds a debug-signed Capacitor APK as a workflow artifact; it never attaches that artifact to a GitHub Release.
 
 Important limitations:
 
 - The repository CI workflow produces a **debug-signed APK** because no release signing secret is configured in this repository; the official GitHub Release APK is signed with the A.R.J Android release key. A future release-signed build may not install over the debug-signed build; export important vault photos before changing signing keys.
-- The generated Capacitor Android project may include the default Internet permission even though ARJO Gallery does not use the network for photos. Do not treat the current APK as a zero-permission build until the generated manifest is explicitly hardened and verified.
-- Native Android save/share plugins are not bundled. Exports use the WebView download path, which can vary by Android version and WebView implementation. There is no Web/PWA release; install the signed Android APK from the official GitHub Releases page.
+- The debug Capacitor CI artifact is not the official release and may differ in permissions and native behavior from the shipped manual-shell APK.
+- The shipped manual shell provides native save/share, launcher disguise, FLAG_SECURE, and Android back handling. There is no Web/PWA release; install the signed Android APK from the official GitHub Releases page.
 
 ## Keyboard shortcuts
 
@@ -174,12 +174,3 @@ Released under the **[A.R.J Proprietary License](LICENSE)**. No use, copying, mo
 The application icon is transparent outside its brand frame, with glossy black only inside the frame.
 
 **Topics:** `photo-editor`, `private-vault`, `metadata-cleaner`, `privacy`, `offline`, `android`, `pwa`
-## Verified limitations
-
-- Service-worker installation no longer fails if optional binary icons are absent from a text-only repository snapshot; core text assets are required and icons are cached opportunistically. Proper PNG/ICO files should still be uploaded for install prompts and launchers.
-- Vault storage uses separate IndexedDB stores: full encrypted records, a lightweight encrypted index (name/organization metadata and sizes only), and encrypted thumbnails. Grid rendering reads the index, decrypts names/metadata with bounded parallelism (8 at a time), and fetches/decrypts only the visible page of thumbnails; a photo's ciphertext is loaded only when that photo is opened, exported, or re-encrypted. Pre-v3 vaults are backfilled one record at a time on unlock, and plaintext legacy records still migrate retry-safely. Search/sort still decrypts every name/metadata entry while unlocked (small), and the Library (not encrypted) still loads its local records for organization.
-- New PINs require 6–12 digits. PIN verifier and encryption key derivation use 600,000 PBKDF2-SHA256 iterations; older verifiers upgrade after successful unlock. Local lockout counters can be tampered with by someone who can edit the device database, so they are a delay, not a security boundary.
-- Vault added dates move into encrypted metadata for new/changed records; ciphertext sizes and record counts remain visible to someone with database access.
-- Images over 100 MB or 80 megapixels are rejected before Studio/Library/Vault processing to reduce memory failure. Browser decoders may still use substantial memory below those limits.
-- Android MediaStore saving, native share targets, FLAG_SECURE screenshots/recents protection, generated permissions, and release signing require native project/device verification and owner signing material. The web app cannot honestly claim those protections.
-

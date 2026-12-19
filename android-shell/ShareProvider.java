@@ -10,10 +10,22 @@ import java.io.File;
 import java.io.FileNotFoundException;
 public class ShareProvider extends ContentProvider {
     public boolean onCreate(){ return true; }
-    public ParcelFileDescriptor openFile(Uri uri,String mode) throws FileNotFoundException {
+    private File sharedFile(Uri uri) throws FileNotFoundException {
         String name=uri.getLastPathSegment();
-        if(name==null||name.contains("/")||name.contains("..")) throw new FileNotFoundException();
-        File f=new File(new File(getContext().getCacheDir(),"shared"),name);
+        if(name==null||name.contains("/")||name.contains("\\")) throw new FileNotFoundException();
+        try {
+            File dir=new File(getContext().getCacheDir(),"shared");
+            File f=new File(dir,name);
+            if(!f.getCanonicalPath().startsWith(dir.getCanonicalPath()+File.separator)) throw new FileNotFoundException();
+            return f;
+        } catch (java.io.IOException e) { throw new FileNotFoundException(); }
+    }
+    public ParcelFileDescriptor openFile(Uri uri,String mode) throws FileNotFoundException {
+        File f=sharedFile(uri);
+        if(mode!=null && mode.contains("w")) {
+            if(f.getParentFile()!=null) f.getParentFile().mkdirs();
+            return ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_WRITE_ONLY|ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_TRUNCATE);
+        }
         if(!f.isFile()) throw new FileNotFoundException();
         return ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_READ_ONLY);
     }
@@ -23,8 +35,8 @@ public class ShareProvider extends ContentProvider {
     public Cursor query(Uri u,String[] p,String s,String[] a,String o){
         String name=u.getLastPathSegment();
         MatrixCursor cursor=new MatrixCursor(new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE});
-        if(name!=null && !name.contains("/") && !name.contains("..")){
-            File f=new File(new File(getContext().getCacheDir(),"shared"),name);
+        if(name!=null && !name.contains("/") && !name.contains("\\")){
+            File f; try { f=sharedFile(u); } catch (FileNotFoundException e) { return cursor; }
             if(f.isFile()){
                 String display=name;
                 int dash=name.indexOf('-');

@@ -4,6 +4,12 @@ Official downloads: https://github.com/ARJ-CODEX/arjo-gallery/releases
 
 All notable changes to ARJO Gallery are documented here.
 
+## [1.0.8] - 2026-12-19
+- Vault hardening: native Vault share no longer locks the vault mid-chooser, PIN change decrypts with the captured old key and fails closed, large encrypted backups round-trip, and backup export verifies every payload before writing.
+- Photo viewer opens reliably in Library and Vault; Hold-to-Compare keeps blur redactions covered.
+- Restore requires the backup PIN and verifies all payloads before replacing the current vault; viewer, batch, album, tag, import, and export edge cases report honestly.
+- Native save/share are serialized, share success waits for the chooser, and the main activity is no longer exported outside the launcher aliases.
+
 ## [1.0.7] - 2026-12-19
 - Vault journal recovery is serialized with PIN change/restore and a damaged or incomplete journal stops before changing anything, so a second tab can no longer roll back a live re-encryption and strand photos under the old key.
 - Encrypted backup export holds the vault lock for a consistent snapshot and streams large backups, restores, and shares instead of holding them whole in memory.

@@ -21,7 +21,6 @@ import android.webkit.WebViewClient;
 import android.webkit.JsResult;
 import android.app.AlertDialog;
 import android.content.ContentValues;
-import android.net.Uri;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
@@ -29,7 +28,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
-import java.util.ArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
@@ -38,6 +39,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCb;
     private OnBackInvokedCallback backCb;
     private ArjBridge bridge;
+    private File captureFile;
 
     private void closeFileCb(Uri[] value) {
         if (fileCb != null) {
@@ -150,7 +152,7 @@ public class MainActivity extends Activity {
                     try{ while((n=in.read(buf))>0) out.write(buf,0,n); } finally { in.close(); out.close(); }
                     v.clear(); v.put(MediaStore.MediaColumns.IS_PENDING,0);
                     ok=getContentResolver().update(pendingUri,v,null,null)>0;
-                    if(ok) pendingUri=null;
+                    if(ok) pendingUri=null; else { try{ getContentResolver().delete(pendingUri,null,null); }catch(Exception ignored){} pendingUri=null; }
                 } else {
                     // API 24-28: app-specific Downloads (no broad storage
                     // permission). The UI says "saved on this device", never
@@ -166,8 +168,13 @@ public class MainActivity extends Activity {
                     else {
                         // Replace only after the copy is complete and verified:
                         // a failed save never truncates the previous good file.
-                        if(dest.exists() && !dest.delete()){ deleteQuietly(tmpDest); ok=false; }
-                        else {
+                        if(dest.exists()){
+                            // Never delete the previous good file: save beside it.
+                            String base=saveName; int dot=base.lastIndexOf('.');
+                            String unique=(dot>0?base.substring(0,dot):base)+"-"+System.currentTimeMillis()+(dot>0?base.substring(dot):"");
+                            dest=new File(dir,unique);
+                        }
+                        {
                             ok=tmpDest.renameTo(dest);
                             if(ok) android.media.MediaScannerConnection.scanFile(MainActivity.this,new String[]{dest.getAbsolutePath()},new String[]{saveMime},null);
                             else deleteQuietly(tmpDest);
@@ -208,11 +215,17 @@ public class MainActivity extends Activity {
                 Uri uri=Uri.parse("content://io.github.arjcodex.arjogallery.share/"+Uri.encode(fn));
                 Intent i=new Intent(Intent.ACTION_SEND); i.setType(shareMime);
                 i.putExtra(Intent.EXTRA_STREAM,uri); i.setClipData(android.content.ClipData.newRawUri("",uri)); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                runOnUiThread(new Runnable(){public void run(){ startActivity(Intent.createChooser(i,"Share photo")); }});
-                return true;
+                final CountDownLatch latch=new CountDownLatch(1); final AtomicBoolean started=new AtomicBoolean(false);
+                runOnUiThread(new Runnable(){public void run(){ try{ startActivity(Intent.createChooser(i,"Share photo")); started.set(true); }catch(Exception ignored){} finally{ latch.countDown(); } }});
+                return latch.await(5,TimeUnit.SECONDS) && started.get();
             }catch(Exception e){ closeQuietly(shareOut); shareOut=null; deleteQuietly(shareTmp); shareTmp=null; return false; } }
         @JavascriptInterface public void shareAbort(){ closeQuietly(shareOut); shareOut=null; deleteQuietly(shareTmp); shareTmp=null; }
-        @JavascriptInterface public void clearShared(){ pruneShared(0); }
+        @JavascriptInterface public void clearShared(){ pruneShared(10*60*1000L); } // never delete an in-flight share (B1)
+        void pruneCaptures(){
+            try{ File dir=new File(getCacheDir(),"shared"); File[] files=dir.listFiles();
+                if(files!=null) for(File f:files){ if(f.isFile() && f.getName().endsWith("-camera.jpg")) f.delete(); }
+            }catch(Exception e){}
+        }
 
     }
 
@@ -223,7 +236,7 @@ public class MainActivity extends Activity {
             + "catch(e){return 'unhandled'}})()",
             new ValueCallback<String>() {
                 @Override public void onReceiveValue(String value) {
-                    if (value != null && value != null && value.equals("\"handled\"")) return;
+                    if (value != null && value.equals("\"handled\"")) return;
                     if (web != null && web.canGoBack()) web.goBack();
                     else finish();
                 }
@@ -246,7 +259,8 @@ public class MainActivity extends Activity {
         s.setGeolocationEnabled(false);
         if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
         bridge = new ArjBridge();
-        bridge.pruneShared(0);
+        bridge.pruneShared(10*60*1000L); // keep a pending share across process recreation
+        bridge.pruneCaptures();
         web.addJavascriptInterface(bridge, "ArjNative");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -272,7 +286,16 @@ public class MainActivity extends Activity {
                 closeFileCb(null);
                 fileCb = cb;
                 try {
-                    startActivityForResult(p.createIntent(), 42);
+                    if (p.isCaptureEnabled()) {
+                        bridge.pruneCaptures();
+                        File dir = new File(getCacheDir(), "shared"); dir.mkdirs();
+                        captureFile = new File(dir, System.currentTimeMillis() + "-camera.jpg");
+                        Uri out = Uri.parse("content://io.github.arjcodex.arjogallery.share/" + captureFile.getName());
+                        Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                        cam.putExtra(MediaStore.EXTRA_OUTPUT, out);
+                        cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivityForResult(cam, 43);
+                    } else startActivityForResult(p.createIntent(), 42);
                 } catch (Exception e) {
                     closeFileCb(null);
                     return false;
@@ -300,6 +323,13 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (req == 42) {
             closeFileCb(WebChromeClient.FileChooserParams.parseResult(res, data));
+        } else if (req == 43) {
+            Uri[] result = null;
+            if (res == RESULT_OK && captureFile != null && captureFile.isFile() && captureFile.length() > 0) {
+                result = new Uri[]{ Uri.parse("content://io.github.arjcodex.arjogallery.share/" + captureFile.getName()) };
+            }
+            captureFile = null;
+            closeFileCb(result);
         }
     }
 

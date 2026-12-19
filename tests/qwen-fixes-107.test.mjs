@@ -22,7 +22,7 @@ test('C1 journal recovery locked, malformed preserved, preflight before delete',
 
 test('M1 backup export exclusive lock, epoch, operation flag', () => {
   const fn = app.slice(app.indexOf('async function exportVaultBackup'), app.indexOf('async function restoreVaultBackup'));
-  assert.match(fn, /vault\.operation = "backup"/);
+  assert.match(fn, /vault\.operation = operationToken/);
   assert.match(fn, /withVaultDataLock\("exclusive"/);
   assert.match(fn, /assertVaultEpoch\(\)/);
   assert.match(fn, /nativeSaveTextParts\(backupParts\(\)/);
@@ -70,11 +70,11 @@ test('V3 thumbnail LRU covers shown page', () => {
   assert.match(app, /Math\.max\(LIBRARY_THUMB_CACHE_LIMIT, library\.shown \|\| 0\)/);
 });
 
-test('V4 share cache unique, pruned, cleared on lock', () => {
-  assert.match(main, /pruneShared\(0\)/);
+test('V4 share cache unique, pruned on launch/share (B1: not cleared on lock)', () => {
+  assert.match(main, /pruneShared\(10\*60\*1000L\)/);
   assert.match(main, /System\.currentTimeMillis\(\)\+"-"\+shareName/);
   assert.match(main, /clearShared/);
-  assert.match(app, /ArjNative\?\.clearShared/);
+  assert.doesNotMatch(app, /ArjNative\?\.clearShared/); // B1 supersedes clear-on-lock
 });
 
 test('V5 save success only after finish, pending row cleaned', () => {
@@ -103,7 +103,7 @@ test('V6 streaming backup parser, chunked share', () => {
 });
 
 test('V7 batch/import partial and skipped reporting', () => {
-  assert.match(app, /import limit \$\{MAX_LIBRARY_IMPORT\} per batch/);
+  assert.match(app, /over the \$\{MAX_LIBRARY_IMPORT\}-per-batch import limit/);
   assert.match(app, /Failed photos stay selected/);
   assert.match(app, /const target = !entries\.every/);
   assert.match(app, /library\.selected\.delete\(entry\.id\); \/\/ retry must not duplicate/);
@@ -114,6 +114,6 @@ test('V8 exit warning covers settings and vault operation', () => {
   assert.match(app, /vault\.operation\) parts\.push/);
 });
 
-test('version 1.0.7 everywhere', () => {
-  assert.match(manifest, /versionCode="10007" android:versionName="1\.0\.7"/);
+test('version 1.0.8 everywhere', () => {
+  assert.match(manifest, /versionCode="10008" android:versionName="1\.0\.8"/);
 });
