@@ -4,6 +4,10 @@ Official downloads: https://github.com/ARJ-CODEX/arjo-gallery/releases
 
 All notable changes to ARJO Gallery are documented here.
 
+## [1.0.9] - 2026-12-26
+- A.R.J link icons updated: the GitHub, apps home (`arj-home.webp`), and coffee donate (`arj-donate.webp`) icons in the menu and footer use the current A.R.J artwork.
+- Service worker cache bumped to `arjogallery-v14`.
+
 ## [1.0.8] - 2026-12-19
 - Vault hardening: native Vault share no longer locks the vault mid-chooser, PIN change decrypts with the captured old key and fails closed, large encrypted backups round-trip, and backup export verifies every payload before writing.
 - Photo viewer opens reliably in Library and Vault; Hold-to-Compare keeps blur redactions covered.

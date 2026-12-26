@@ -5,17 +5,17 @@ ARJO Gallery is an offline photo library, photo studio, privacy tool, and encryp
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.8 (2026-12-19)
+**Current version:** 1.0.9 (2026-12-26)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.8`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.9`)
 
-Version 1.0.8 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.8-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.0.9 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.9-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 
 - Download only from the official GitHub Releases page above.
 - Verify the SHA-256 checksum of every downloaded asset against `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
-- No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete.
+- No Pro checkout is configured in this release and no payment is taken in the app. To support A.R.J voluntarily, use the coffee icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete.
 - See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
 <!-- download-status:end -->
 
@@ -68,9 +68,8 @@ Version 1.0.8 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.8
 ## Pro and support
 
 - The free version is complete for everyday use: Library, Studio, encrypted Vault, and Privacy tools are not locked or watermarked.
-- **Settings → ARJO Gallery Pro & Support** shows your status. License activation is not available yet because no license verifier is configured. The form only checks key format/checksum locally, stores nothing, and grants nothing; the plan remains Free. Sponsor and crypto controls are disabled placeholders until real public payment details are supplied.
-- No payment is taken inside this version. Sponsor and crypto payment options will appear in that section only when they are really available — the app never shows invented wallet addresses or fake checkout.
-- Follow releases and support A.R.J at github.com/ARJ-CODEX.
+- **Settings → ARJO Gallery Pro & Support** shows your status. License activation is not available yet because no license verifier is configured. The form only checks key format/checksum locally, stores nothing, and grants nothing; the plan remains Free.
+- No payment is taken inside this version and Pro cannot be bought yet. To support A.R.J voluntarily, tap the coffee icon in Settings or the footer — it opens the official donate page (arj-donate.pages.dev). Never send payment to any other page or address claiming to represent ARJO Gallery or A.R.J.
 
 ## Data safety and platform notes
 

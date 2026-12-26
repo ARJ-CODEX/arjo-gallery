@@ -10,17 +10,17 @@
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.8 (2026-12-19)
+**Current version:** 1.0.9 (2026-12-26)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.8`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.9`)
 
-Version 1.0.8 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.8-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.0.9 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.9-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 
 - Download only from the official GitHub Releases page above.
 - Verify the SHA-256 checksum of every downloaded asset against `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
-- No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete.
+- No Pro checkout is configured in this release and no payment is taken in the app. To support A.R.J voluntarily, use the coffee icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete.
 - See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
 <!-- download-status:end -->
 
@@ -44,7 +44,7 @@ See the complete guide in `GUIDE.md` or select **Guide** inside the app. Researc
 
 **ARJO Gallery** is an offline photo studio with Original plus **15 creative presets**, an **AES-GCM encrypted PIN vault**, and **metadata-clean re-encoded exports**. No account, cloud service, subscription, analytics, or watermark.
 
-**Web app: [arj-codex.github.io/arjo-gallery](https://arj-codex.github.io/arjo-gallery)** · **Source: [github.com/ARJ-CODEX/arjo-gallery](https://github.com/ARJ-CODEX/arjo-gallery)** · **More by A.R.J: [github.com/ARJ-CODEX](https://github.com/ARJ-CODEX)**
+**Web app: [arj-codex.github.io/arjo-gallery](https://arj-codex.github.io/arjo-gallery)** · **Source: [github.com/ARJ-CODEX/arjo-gallery](https://github.com/ARJ-CODEX/arjo-gallery)**
 
 ## Highlights
 
@@ -82,7 +82,7 @@ Exports are re-encoded from decoded pixels, so ordinary embedded metadata is not
 
 ## Pro and support
 
-The free version is complete (Library, Studio, encrypted Vault, Privacy). A paid Pro tier is planned: **Settings → ARJO Gallery Pro & Support** contains the entitlement status and a license-key form (format/checksum validated locally only; activation is closed until a verifier is configured, nothing is stored, and a valid format grants nothing). No payment is taken in this version, and sponsor/crypto gateways are placeholders that stay disabled until real public payment details are supplied — no invented wallet addresses or fake checkout.
+The free version is complete (Library, Studio, encrypted Vault, Privacy). A paid Pro tier is planned: **Settings → ARJO Gallery Pro & Support** contains the entitlement status and a license-key form (format/checksum validated locally only; activation is closed until a verifier is configured, nothing is stored, and a valid format grants nothing). No payment is taken in this version and Pro cannot be bought yet. To support A.R.J voluntarily, use the coffee icon in the app or the official donate page (https://arj-donate.pages.dev) — never send payment to any other page or address claiming to represent ARJO Gallery or A.R.J.
 
 ## Getting started
 
