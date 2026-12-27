@@ -114,6 +114,6 @@ test('V8 exit warning covers settings and vault operation', () => {
   assert.match(app, /vault\.operation\) parts\.push/);
 });
 
-test('version 1.0.9 everywhere', () => {
-  assert.match(manifest, /versionCode="10009" android:versionName="1\.0\.9"/);
+test('version 1.0.10 everywhere', () => {
+  assert.match(manifest, /versionCode="10010" android:versionName="1\.0\.10"/);
 });

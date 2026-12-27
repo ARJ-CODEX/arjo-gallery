@@ -5,11 +5,11 @@ ARJO Gallery is an offline photo library, photo studio, privacy tool, and encryp
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.9 (2026-12-26)
+**Current version:** 1.0.10 (2026-12-27)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.9`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/arjo-gallery/releases) (tag `v1.0.10`)
 
-Version 1.0.9 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.9-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.0.10 is a native Android release by A.R.J. Download `ARJO-Gallery-1.0.10-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 
