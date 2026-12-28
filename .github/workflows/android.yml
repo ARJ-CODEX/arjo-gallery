@@ -1,17 +1,15 @@
-name: Android APK
+name: Android Debug APK
 
-# Builds the ARJO Gallery APK in the cloud (GitHub-hosted runner) so no
-# local Android SDK / Gradle is needed. Triggered manually or on version tags.
-# The APK is attached to the GitHub Release automatically (direct-download
-# distribution — no Play Store, per the ARJO mobile policy).
+# Manual-only debug build of the Capacitor Android shell for testing.
+# The debug APK is uploaded as a workflow artifact only; it is never attached
+# to a GitHub Release. Official releases are signed separately with the
+# A.R.J Android release key from the native WebView shell in android-shell/.
 
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -28,11 +26,27 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      # Fresh web assets straight from the repo root
-      - name: Copy web assets
+      - name: Run tests
+        run: node --test tests/*.test.mjs
+
+      - name: Stage web assets
         run: |
           mkdir -p mobile/www
-          cp index.html style.css app.js icon.png manifest.json mobile/www/
+          cp index.html style.css app.js guide.js locale-en.js sw.js GUIDE.md LICENSE manifest.json mobile/www/
+          for icon in icon.png icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.ico icon.svg; do
+            if [ -f "$icon" ]; then
+              cp "$icon" mobile/www/
+            else
+              echo "Optional icon $icon is missing"
+            fi
+          done
+          if [ -d disguise ]; then
+            mkdir -p mobile/www/disguise
+            for f in disguise/*.png; do
+              [ -f "$f" ] || continue
+              cp "$f" mobile/www/disguise/
+            done
+          fi
 
       - name: Install Capacitor
         run: cd mobile && npm ci
@@ -40,7 +54,6 @@ jobs:
       - name: Create Android project
         run: cd mobile && npx cap add android && npx cap sync
 
-      # Brand the launcher icons with the LF aperture mark
       - name: Install ImageMagick
         run: sudo apt-get update -q && sudo apt-get install -y -q imagemagick
 
@@ -49,6 +62,10 @@ jobs:
           cd mobile
           SRC=../icon.png
           RES=android/app/src/main/res
+          if [ ! -f "$SRC" ]; then
+            echo "icon.png is missing; keeping default launcher icons"
+            exit 0
+          fi
           for pair in "mipmap-mdpi 48" "mipmap-hdpi 72" "mipmap-xhdpi 96" "mipmap-xxhdpi 144" "mipmap-xxxhdpi 192"; do
             set -- $pair
             dir=$1; size=$2
@@ -63,29 +80,21 @@ jobs:
               convert "$SRC" -resize $((size*66/100))x$((size*66/100)) -background none -gravity center -extent ${size}x${size} "$RES/$dir/ic_launcher_foreground.png"
             fi
           done
+          mkdir -p "$RES/values"
+          cat > "$RES/values/ic_launcher_background.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#0B0B0F</color>
+          </resources>
+          EOF
 
       - name: Build APK
         run: cd mobile/android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp mobile/android/app/build/outputs/apk/debug/app-debug.apk ArjoGallery-android.apk
+        run: cp mobile/android/app/build/outputs/apk/debug/app-debug.apk ArjoGallery-debug.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ArjoGallery-android-apk
-          path: ArjoGallery-android.apk
-
-      - name: Attach APK to release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ArjoGallery-android.apk
-          body: |
-            📷 **ARJO Gallery for Android** — direct APK download.
-
-            **Install:** download `ArjoGallery-android.apk` → open it → allow "install unknown apps" for your browser when asked. Done.
-
-            - 100% offline studio: 16 pro presets, watermark-free exports
-            - 🔐 Private vault with PIN — photos never leave the device
-            - 🧹 Every export strips GPS & device metadata
-            - No Play Store, no account, no permissions requested
+          name: ArjoGallery-debug-apk
+          path: ArjoGallery-debug.apk
